@@ -90,7 +90,7 @@ adds it (steering).
 ## Design in three lines
 
 - **Rust owns the pipeline.** Server, timing, projection, atomic write — one binary, one language.
-- **candle is the engine.** CPU or Metal device, safetensors native, per-layer hidden states.
+- **candle is the engine.** CPU (F32) or Metal (F16) device, safetensors native, per-layer hidden states.
 - **One door.** Every write goes through `weights::save_dir` with temp, sync, rename, readback.
 - **Sharded output.** Writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` when the model exceeds `SURGERY_MAX_SHARD_BYTES`, and copies the full source model directory.
 
@@ -118,4 +118,4 @@ redistribute it; do not use it to ship a product that competes with this softwar
 or with a product the licensor provides using it.
 
 Required Notice: Copyright 2026 cha0skvlt (https://github.com/cha0skvlt)
-An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on `SURGERY_DEVICE` (`cpu` or `metal`); the Metal path is verified on F32. Memory footprint is about twice the bf16 checkpoint.
+An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on `SURGERY_DEVICE` (`cpu` or `metal`); Metal holds F16 weights, CPU holds F32.

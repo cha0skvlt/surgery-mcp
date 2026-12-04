@@ -16,7 +16,7 @@ pub struct Loaded {
 pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
     let metal = device_name == "metal";
     let device = if metal { Device::new_metal(0).context("metal device")? } else { Device::Cpu };
-    let dtype = DType::F32;
+    let dtype = if metal { DType::F16 } else { DType::F32 };
     let config_text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read config.json in {}", dir.display()))?;
     let config: Config = serde_json::from_str(&config_text).context("parse config.json")?;
     let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("load tokenizer in {}: {}", dir.display(), e))?;
@@ -120,7 +120,7 @@ pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path
         for (bi, (orig, _)) in chunk.iter().enumerate() {
             let mut row = Vec::new();
             for h in &hidden {
-                let last = h.i((bi, maxlen - 1))?.to_vec1::<f32>()?;
+                let last = h.i((bi, maxlen - 1))?.to_dtype(DType::F32)?.to_vec1::<f32>()?;
                 row.extend(last.iter().map(|x| *x as f64));
             }
             out[*orig] = row;
@@ -139,7 +139,7 @@ pub fn generate(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path,
     let mut logits = model.forward(&input, 0)?;
     let mut offset = ids.len();
     for _ in 0..max_new {
-        let next = logits.i((0, 0))?.argmax(0)?.to_scalar::<u32>()?;
+        let next = logits.i((0, 0))?.to_dtype(DType::F32)?.argmax(0)?.to_scalar::<u32>()?;
         if next == eos {
             break;
         }

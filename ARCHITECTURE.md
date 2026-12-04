@@ -332,11 +332,11 @@ Aux files copied into the output dir when present in the source: `config.json`, 
 
 ```
 device  = metal if config.device == "metal" else cpu
-dtype   = F32
+dtype   = F16 on metal, F32 on cpu
 config.json → qwen2::Config
 tokenizer.json → Tokenizer
-sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(F32)
-VarBuilder::from_tensors(tensors, F32, device)
+sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(dtype)
+VarBuilder::from_tensors(tensors, dtype, device)
 ModelForCausalLM::new(config, vb)
 ```
 
@@ -412,4 +412,4 @@ JSONL, one object per line, `system` and `user` are strings:
 
 ## 14. Hardware
 
-Forward runs on the CPU device (`Device::Cpu`), model cast to F32 at load. Memory footprint ≈ 2× the bf16 checkpoint. Example: Qwen3-8B ≈ 16 GB on disk, ≈ 32 GB resident for forward; residual rows are `n_layers * d_model` f64 per prompt.
+Forward runs on `SURGERY_DEVICE` (`cpu` or `metal`). Metal holds F16 weights; CPU holds F32. Residual rows are `n_layers * d_model` f64 per prompt.
