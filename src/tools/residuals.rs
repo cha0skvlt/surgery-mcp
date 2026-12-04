@@ -12,7 +12,7 @@ pub fn residuals(ctx: &SurgeryContext, model: &str, prompts: &str, out: &str) ->
     let text = std::fs::read_to_string(&prompts_path).with_context(|| format!("read {}", prompts_path.display()))?;
     let pairs = parse_prompts(&text, &prompts_path.display().to_string())?;
     let mut loaded = model::load(&dir)?;
-    let rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &pairs)?;
+    let rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &pairs, ctx.config.batch_size)?;
     let out_path = confine_output(&ctx.root().join(out), ctx.root())?;
     let tmp = out_path.with_extension("tmp");
     let mut content = String::new();

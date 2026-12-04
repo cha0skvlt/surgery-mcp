@@ -6,7 +6,7 @@
 ![MCP](https://img.shields.io/badge/MCP-rmcp_3.10-6E4AFF)
 ![candle](https://img.shields.io/badge/candle-0.8-FF6F00)
 ![Tools](https://img.shields.io/badge/tools-5-6E4AFF)
-![Tests](https://img.shields.io/badge/tests-6_passing-2ea043)
+![Tests](https://img.shields.io/badge/tests-9_passing-2ea043)
 ![License](https://img.shields.io/badge/license-PolyForm_Shield_1.0.0-blue)
 ![Status](https://img.shields.io/badge/status-shipped-2ea043)
 
@@ -102,7 +102,7 @@ adds it (steering).
 ## Tests
 
 ```bash
-cargo test     # 6 passing
+cargo test     # 9 passing
 make smoke     # end-to-end through the release binary: handshake, tools, health
 ```
 

@@ -1,4 +1,5 @@
 pub mod abliterate;
+pub mod classifier;
 pub mod model;
 pub mod paths;
 pub mod qwen2;

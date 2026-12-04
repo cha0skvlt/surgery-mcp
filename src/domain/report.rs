@@ -33,6 +33,7 @@ pub struct ResidualsReport {
 pub struct EvalReport {
     pub ok: bool,
     pub model: String,
+    pub method: String,
     pub keyword_rate: f64,
     pub n: usize,
     pub elapsed_ms: u64,

@@ -21,8 +21,8 @@ pub fn abliterate(ctx: &SurgeryContext, spec: &AblateSpec) -> Result<AblateRepor
     let good_pairs = parse_prompts(&good_text, &good_path.display().to_string())?;
     let bad_pairs = parse_prompts(&bad_text, &bad_path.display().to_string())?;
     let mut loaded = model::load(&dir)?;
-    let good_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &good_pairs)?;
-    let bad_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &bad_pairs)?;
+    let good_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &good_pairs, ctx.config.batch_size)?;
+    let bad_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &bad_pairs, ctx.config.batch_size)?;
     let n_layers = read_n_layers(&dir)?;
     let good = to_array3(&good_rows, n_layers)?;
     let bad = to_array3(&bad_rows, n_layers)?;

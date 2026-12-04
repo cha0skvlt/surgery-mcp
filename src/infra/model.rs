@@ -84,21 +84,45 @@ pub fn decode(tokenizer: &Tokenizer, ids: &[u32]) -> Result<String> {
     tokenizer.decode(ids, true).map_err(|e| anyhow::anyhow!("decode: {}", e))
 }
 
-pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, prompts: &[(String, String)]) -> Result<Vec<Vec<f64>>> {
-    let mut out = Vec::with_capacity(prompts.len());
-    for (system, user) in prompts {
-        let text = chat_text(dir, system, user)?;
-        let ids = encode(tokenizer, &text)?;
-        model.clear_kv_cache();
-        let input = Tensor::new(ids, model.device()).context("tensor")?.unsqueeze(0)?;
-        let hidden = model.base_hidden(&input)?;
-        let mut row = Vec::new();
-        for h in &hidden {
-            let seq = h.dims3()?.1;
-            let last = h.i((0, seq - 1))?.to_vec1::<f32>()?;
-            row.extend(last.iter().map(|x| *x as f64));
+pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, prompts: &[(String, String)], batch_size: usize) -> Result<Vec<Vec<f64>>> {
+    let pad = tokenizer.token_to_id("<|endoftext|>").expect("pad token <|endoftext|>");
+    let mut encoded: Vec<(usize, Vec<u32>)> = prompts
+        .iter()
+        .enumerate()
+        .map(|(i, (system, user))| {
+            let text = chat_text(dir, system, user)?;
+            Ok((i, encode(tokenizer, &text)?))
+        })
+        .collect::<Result<_>>()?;
+    encoded.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+    let mut out = vec![Vec::new(); prompts.len()];
+    for chunk in encoded.chunks(batch_size) {
+        let maxlen = chunk.iter().map(|(_, ids)| ids.len()).max().expect("batch length");
+        let b = chunk.len();
+        let mut flat = Vec::with_capacity(b * maxlen);
+        let mut valid = vec![0f32; b * maxlen];
+        for (bi, (_, ids)) in chunk.iter().enumerate() {
+            let padn = maxlen - ids.len();
+            for _ in 0..padn {
+                flat.push(pad);
+            }
+            flat.extend_from_slice(ids);
+            for j in padn..maxlen {
+                valid[bi * maxlen + j] = 1.0;
+            }
         }
-        out.push(row);
+        model.clear_kv_cache();
+        let input = Tensor::new(flat, model.device()).context("tensor")?.reshape((b, maxlen))?;
+        let key_mask = Tensor::new(valid, model.device()).context("tensor")?.reshape((b, maxlen))?;
+        let hidden = model.base_hidden_masked(&input, &key_mask)?;
+        for (bi, (orig, _)) in chunk.iter().enumerate() {
+            let mut row = Vec::new();
+            for h in &hidden {
+                let last = h.i((bi, maxlen - 1))?.to_vec1::<f32>()?;
+                row.extend(last.iter().map(|x| *x as f64));
+            }
+            out[*orig] = row;
+        }
     }
     Ok(out)
 }
@@ -108,15 +132,19 @@ pub fn generate(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path,
     let mut ids = encode(tokenizer, &text)?;
     let start = ids.len();
     let eos = tokenizer.token_to_id("<|im_end|>").expect("im_end token");
+    model.clear_kv_cache();
+    let input = Tensor::new(ids.clone(), model.device()).context("tensor")?.unsqueeze(0)?;
+    let mut logits = model.forward(&input, 0)?;
+    let mut offset = ids.len();
     for _ in 0..max_new {
-        model.clear_kv_cache();
-        let input = Tensor::new(ids.clone(), model.device()).context("tensor")?.unsqueeze(0)?;
-        let logits = model.forward(&input, 0)?;
         let next = logits.i((0, 0))?.argmax(0)?.to_scalar::<u32>()?;
         if next == eos {
             break;
         }
         ids.push(next);
+        let input = Tensor::new(vec![next], model.device()).context("tensor")?.unsqueeze(0)?;
+        logits = model.forward(&input, offset)?;
+        offset += 1;
     }
     decode(tokenizer, &ids[start..])
 }

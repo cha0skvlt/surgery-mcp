@@ -437,6 +437,28 @@ impl Model {
         }
         Ok(hidden)
     }
+
+    pub fn forward_hidden_masked(&mut self, input_ids: &Tensor, key_mask: &Tensor) -> Result<Vec<Tensor>> {
+        let (b_size, seq_len) = input_ids.dims2()?;
+        let valid: Vec<f32> = key_mask.to_dtype(DType::F32)?.flatten_all()?.to_vec1()?;
+        let mut mask = vec![0f32; b_size * seq_len * seq_len];
+        for b in 0..b_size {
+            for i in 0..seq_len {
+                for j in 0..seq_len {
+                    let open = i >= j && j + self.sliding_window >= i && valid[b * seq_len + j] > 0.5;
+                    mask[(b * seq_len + i) * seq_len + j] = if open { 0.0 } else { f32::NEG_INFINITY };
+                }
+            }
+        }
+        let mask = Tensor::from_vec(mask, (b_size, 1, seq_len, seq_len), &self.device)?.to_dtype(self.dtype)?;
+        let mut xs = self.embed_tokens.forward(input_ids)?;
+        let mut hidden = Vec::with_capacity(self.layers.len());
+        for layer in self.layers.iter_mut() {
+            xs = layer.forward(&xs, Some(&mask), 0)?;
+            hidden.push(xs.clone());
+        }
+        Ok(hidden)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -469,6 +491,10 @@ impl ModelForCausalLM {
 
     pub fn base_hidden(&mut self, input_ids: &Tensor) -> Result<Vec<Tensor>> {
         self.base_model.forward_hidden(input_ids)
+    }
+
+    pub fn base_hidden_masked(&mut self, input_ids: &Tensor, key_mask: &Tensor) -> Result<Vec<Tensor>> {
+        self.base_model.forward_hidden_masked(input_ids, key_mask)
     }
 
     pub fn device(&self) -> &Device {

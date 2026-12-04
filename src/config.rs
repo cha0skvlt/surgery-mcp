@@ -8,6 +8,9 @@ pub struct Config {
     pub root: PathBuf,
     pub log: String,
     pub ablate_timeout_s: u64,
+    pub batch_size: usize,
+    #[serde(default)]
+    pub classifier_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -16,6 +19,8 @@ impl Default for Config {
             root: default_root(),
             log: "info".to_string(),
             ablate_timeout_s: 3600,
+            batch_size: 8,
+            classifier_dir: None,
         }
     }
 }
