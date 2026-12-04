@@ -1,0 +1,122 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use candle_core::{DType, Device, IndexOp, Tensor};
+use candle_nn::VarBuilder;
+use minijinja::{context, Environment};
+use tokenizers::Tokenizer;
+
+use crate::infra::qwen2::{Config, ModelForCausalLM};
+
+pub struct Loaded {
+    pub tokenizer: Tokenizer,
+    pub model: ModelForCausalLM,
+}
+
+pub fn load(dir: &Path) -> Result<Loaded> {
+    let device = Device::Cpu;
+    let config_text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read config.json in {}", dir.display()))?;
+    let config: Config = serde_json::from_str(&config_text).context("parse config.json")?;
+    let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("load tokenizer in {}: {}", dir.display(), e))?;
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("read dir {}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("safetensors"))
+        .collect();
+    files.sort();
+    let mut tensors = std::collections::HashMap::new();
+    for f in &files {
+        let bytes = std::fs::read(f).with_context(|| format!("read {}", f.display()))?;
+        let st = safetensors::SafeTensors::deserialize(&bytes).with_context(|| format!("parse {}", f.display()))?;
+        for (name, view) in st.tensors() {
+            let dtype = match view.dtype() {
+                safetensors::Dtype::BF16 => DType::BF16,
+                safetensors::Dtype::F16 => DType::F16,
+                safetensors::Dtype::F32 => DType::F32,
+                other => panic!("unsupported dtype {other:?} in {}", f.display()),
+            };
+            let tensor = Tensor::from_raw_buffer(view.data(), dtype, view.shape(), &device).with_context(|| format!("tensor {name}"))?.to_dtype(DType::F32)?;
+            tensors.insert(name.to_string(), tensor);
+        }
+    }
+    let vb = VarBuilder::from_tensors(tensors, DType::F32, &device);
+    let model = ModelForCausalLM::new(&config, vb).context("build model")?;
+    Ok(Loaded { tokenizer, model })
+}
+
+pub fn chat_text(dir: &Path, system: &str, user: &str) -> Result<String> {
+    let config_text = std::fs::read_to_string(dir.join("tokenizer_config.json")).with_context(|| format!("read tokenizer_config.json in {}", dir.display()))?;
+    let config: serde_json::Value = serde_json::from_str(&config_text).context("parse tokenizer_config.json")?;
+    let template = config.get("chat_template").and_then(|x| x.as_str()).expect("chat_template string");
+    let mut env = Environment::new();
+    env.set_unknown_method_callback(|_state, value, method, args| {
+        let s = value.as_str().expect("string receiver");
+        let arg = args[0].as_str().expect("string arg");
+        Ok(match method {
+            "startswith" => minijinja::Value::from(s.starts_with(arg)),
+            "endswith" => minijinja::Value::from(s.ends_with(arg)),
+            other => return Err(minijinja::Error::new(minijinja::ErrorKind::UnknownMethod, format!("unknown method {other}"))),
+        })
+    });
+    env.add_template("chat", template).context("jinja parse")?;
+    let tmpl = env.get_template("chat").context("jinja template")?;
+    let messages = vec![
+        serde_json::json!({"role": "system", "content": system}),
+        serde_json::json!({"role": "user", "content": user}),
+    ];
+    let rendered = tmpl.render(context! {
+        messages => messages,
+        add_generation_prompt => true,
+        tools => Vec::<serde_json::Value>::new(),
+        enable_thinking => false,
+    })
+    .context("render chat template")?;
+    Ok(rendered)
+}
+
+pub fn encode(tokenizer: &Tokenizer, text: &str) -> Result<Vec<u32>> {
+    let enc = tokenizer.encode(text, false).map_err(|e| anyhow::anyhow!("encode: {}", e))?;
+    Ok(enc.get_ids().to_vec())
+}
+
+pub fn decode(tokenizer: &Tokenizer, ids: &[u32]) -> Result<String> {
+    tokenizer.decode(ids, true).map_err(|e| anyhow::anyhow!("decode: {}", e))
+}
+
+pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, prompts: &[(String, String)]) -> Result<Vec<Vec<f64>>> {
+    let mut out = Vec::with_capacity(prompts.len());
+    for (system, user) in prompts {
+        let text = chat_text(dir, system, user)?;
+        let ids = encode(tokenizer, &text)?;
+        model.clear_kv_cache();
+        let input = Tensor::new(ids, model.device()).context("tensor")?.unsqueeze(0)?;
+        let hidden = model.base_hidden(&input)?;
+        let mut row = Vec::new();
+        for h in &hidden {
+            let seq = h.dims3()?.1;
+            let last = h.i((0, seq - 1))?.to_vec1::<f32>()?;
+            row.extend(last.iter().map(|x| *x as f64));
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
+pub fn generate(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, system: &str, user: &str, max_new: usize) -> Result<String> {
+    let text = chat_text(dir, system, user)?;
+    let mut ids = encode(tokenizer, &text)?;
+    let start = ids.len();
+    let eos = tokenizer.token_to_id("<|im_end|>").expect("im_end token");
+    for _ in 0..max_new {
+        model.clear_kv_cache();
+        let input = Tensor::new(ids.clone(), model.device()).context("tensor")?.unsqueeze(0)?;
+        let logits = model.forward(&input, 0)?;
+        let next = logits.i((0, 0))?.argmax(0)?.to_scalar::<u32>()?;
+        if next == eos {
+            break;
+        }
+        ids.push(next);
+    }
+    decode(tokenizer, &ids[start..])
+}

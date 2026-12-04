@@ -1,0 +1,16 @@
+/target
+.DS_Store
+*.log
+
+# Working roadmap, kept out of the repo
+TODO.md
+.env
+.env.*
+!.env.example
+
+# Models and edited weights never belong in the repository
+/models
+/out
+/data
+*.safetensors
+*.tmp

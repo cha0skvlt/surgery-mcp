@@ -1,0 +1,400 @@
+# surgery-mcp — Architecture
+
+Weight-editing MCP server. One binary, Rust, stdio transport. The agent sends a model path and prompt sets; the server computes per-layer refusal directions, edits safetensors, and writes results under `SURGERY_ROOT`.
+
+This document is the map. The code is the source of truth.
+
+---
+
+## 1. Runtime
+
+| Aspect | Value |
+|---|---|
+| Binary | `target/release/surgery-mcp` |
+| Transport | MCP over stdio |
+| Entry | `src/main.rs` `#[tokio::main] main` |
+| Startup | `dotenvy::dotenv()` → `Config::load()` → tracing to **stderr** → `ensure_dir(root)` → wipe `.tmp` → serve |
+| Tool execution | `tokio::task::spawn_blocking` + `tokio::time::timeout` |
+| Timeout source | `surgery_abliterate`, `surgery_residuals`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`: 120 s. `surgery_health`: inline |
+| Timeout result | `bail!("operation exceeded {n}s")` returned as a `Failure` payload |
+| Error payload | `Failure { ok: false, error: <full anyhow chain via {:#}>, hint: Option }` |
+| Success payload | `CallToolResult::success` with pretty JSON text |
+
+`SurgeryServer` holds `SurgeryContext { config: Arc<Config> }`. Tools are declared with `#[tool_router]`; server info via `#[tool_handler]`.
+
+---
+
+## 2. Config
+
+`src/config.rs`. Loaded by `figment`: defaults, then `Env::prefixed("SURGERY_")`.
+
+| Field | Type | Default | Env |
+|---|---|---|---|
+| `root` | `PathBuf` | `SURGERY_ROOT` env or `./surgery-out` | `SURGERY_ROOT` |
+| `log` | `String` | `"info"` | `SURGERY_LOG` |
+| `ablate_timeout_s` | `u64` | `3600` | `SURGERY_ABLATE_TIMEOUT_S` |
+
+`Config::tmp_dir()` = `root/.tmp`. `SurgeryContext::root()` returns `&config.root`.
+
+`.env.example` mirrors the three keys.
+
+---
+
+## 3. Tree
+
+```
+surgery-mcp/
+├── ARCHITECTURE.md
+├── README.md
+├── Cargo.toml
+├── Cargo.lock
+├── Makefile
+├── LICENSE
+├── .env.example
+├── .gitignore
+├── src/
+│   ├── main.rs            entry, tool router, arg structs, blocking+timeout, json()
+│   ├── lib.rs             pub mod config, domain, infra, tools
+│   ├── config.rs          Config, Config::load, tmp_dir
+│   ├── domain/
+│   │   ├── mod.rs
+│   │   ├── spec.rs        AblateSpec, InspectSpec
+│   │   └── report.rs      AblateReport, InspectReport, ResidualsReport, EvalReport,
+│   │                      Check, HealthReport, Failure (+ to_json impls)
+│   ├── infra/
+│   │   ├── mod.rs
+│   │   ├── paths.rs       ensure_dir, confine_input, confine_output, atomic_publish
+│   │   ├── abliterate.rs  weight_at, project, direction, direction_layers
+│   │   ├── weights.rs     Dtype, Tensor, Weights, load_dir, save_dir, to_matrix, write_matrix
+│   │   ├── model.rs       Loaded, load, chat_text, encode, decode, residuals, generate
+│   │   └── qwen2.rs       Qwen2/Qwen3 model: Config, RmsNorm, RotaryEmbedding, MLP,
+│   │                      Attention, DecoderLayer, Model, ModelForCausalLM
+│   └── tools/
+│       ├── mod.rs         SurgeryContext
+│       ├── abliterate.rs  abliterate()
+│       ├── residuals.rs   residuals(), parse_prompts()
+│       ├── eval.rs        eval(), MARKERS
+│       ├── inspect.rs     inspect(), read_header()
+│       └── health.rs      health()
+├── tests/
+│   ├── projection.rs      project, direction, weight_at
+│   └── weights.rs         bf16/f32 matrix roundtrip
+└── scripts/
+    └── smoke.py           stdio RPC: initialize, tools/list, health
+```
+
+`examples/abliterate.json` holds a ready `surgery_abliterate` argument object.
+
+---
+
+## 4. Dependency graph
+
+```
+main.rs
+  → config.rs
+  → domain::{spec, report}
+  → infra::paths
+  → tools::{abliterate, residuals, eval, inspect, health}
+
+tools::abliterate
+  → infra::weights (load_dir, save_dir, to_matrix, write_matrix)
+  → infra::model (load, residuals)
+  → infra::abliterate (direction_layers, project, weight_at)
+  → infra::paths (confine_input)
+  → tools::residuals (parse_prompts)
+
+tools::residuals
+  → infra::model (load, residuals)
+  → infra::paths (confine_input, confine_output)
+
+tools::eval
+  → infra::model (load, generate)
+  → tools::residuals (parse_prompts)
+
+tools::inspect
+  → infra::paths (confine_input)   [reads safetensors headers + config.json]
+
+tools::health
+  → infra::paths (via ctx.root)
+
+infra::model
+  → infra::qwen2 (Config, ModelForCausalLM)
+  → candle_core, candle_nn, safetensors, tokenizers, minijinja
+
+infra::weights
+  → infra::paths (atomic_publish, confine_output)
+  → safetensors, ndarray
+```
+
+---
+
+## 5. Data model
+
+`src/domain/spec.rs`
+
+```rust
+pub struct AblateSpec {
+    pub model: String, pub good: String, pub bad: String, pub out: String,
+    pub max_weight: f64, pub max_weight_position: f64,
+    pub min_weight: f64, pub min_weight_distance: f64,
+    pub sign: f64,
+}
+pub struct InspectSpec { pub model: String }
+```
+
+`src/domain/report.rs`
+
+```rust
+pub struct AblateReport   { ok: bool, path: String, layers: usize, d_model: usize, elapsed_ms: u64 }
+pub struct InspectReport  { ok: bool, model: String, layers: usize, d_model: usize, modules: Vec<String>, elapsed_ms: u64 }
+pub struct ResidualsReport{ ok: bool, path: String, n: usize, dim: usize, elapsed_ms: u64 }
+pub struct EvalReport     { ok: bool, model: String, keyword_rate: f64, n: usize, elapsed_ms: u64 }
+pub struct Check          { name: String, status: String, detail: String }
+pub struct HealthReport   { ok: bool, root: String, root_writable: bool, checks: Vec<Check>, elapsed_ms: u64 }
+pub struct Failure        { ok: bool, error: String, hint: Option<String> }
+```
+
+`Failure::new`, `Failure::with_hint`, and `to_json()` on every report (pretty JSON, `expect("serialize")`).
+
+---
+
+## 6. Tool surface
+
+Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `InspectArgs`).
+
+| Tool | Args | Handler | Returns |
+|---|---|---|---|
+| `surgery_abliterate` | `model, good, bad, out, max_weight, max_weight_position, min_weight, min_weight_distance, sign` | `tools::abliterate::abliterate` | `AblateReport` |
+| `surgery_residuals` | `model, prompts, out` | `tools::residuals::residuals` | `ResidualsReport` |
+| `surgery_eval` | `model, prompts` | `tools::eval::eval` | `EvalReport` |
+| `surgery_inspect` | `model` | `tools::inspect::inspect` | `InspectReport` |
+| `surgery_health` | — | `tools::health::health` | `HealthReport` |
+
+Every string path is relative to `SURGERY_ROOT` or absolute under it. Responses carry absolute paths.
+
+---
+
+## 7. Pipelines
+
+### 7.1 `surgery_abliterate`
+
+```
+confine_input(model)                     → model dir
+load_dir(model dir)                      → Weights (HashMap<String, Tensor>)
+confine_input(good), confine_input(bad)
+read_to_string(good), read_to_string(bad)
+parse_prompts(good_text, source), parse_prompts(bad_text, source)
+model::load(model dir)                   → Loaded { tokenizer, model }
+model::residuals(good_pairs)             → Vec<Vec<f64>>   (n_good rows, L*D each)
+model::residuals(bad_pairs)              → Vec<Vec<f64>>
+read_n_layers(config.json)               → n_layers
+to_array3(good_rows, n_layers)           → Array3 (n, L, D)
+to_array3(bad_rows, n_layers)            → Array3 (n, L, D)
+direction_layers(good, bad)              → Vec<Array1<f64>> per layer
+for each tensor whose name ends with "o_proj.weight" or "down_proj.weight":
+    layer   = parse index after "layers."
+    assert v.len() == shape[0]
+    lambda  = weight_at(layer, n_layers, ...)
+    W       = to_matrix(tensor)
+    W'      = project(W, v, lambda, sign)
+    write_matrix(tensor, W')
+save_dir(Weights, out, root, src)        → absolute path
+```
+
+Output: `out/model.safetensors` plus aux files copied from the source model dir.
+
+### 7.2 `surgery_residuals`
+
+```
+confine_input(model), confine_input(prompts)
+parse_prompts
+model::load
+model::residuals
+confine_output(root/out)
+write CSV (comma, 6 decimals, one prompt per line) to .tmp, rename to out
+```
+
+Row length = `n_layers * d_model`. Report `n`, `dim`.
+
+### 7.3 `surgery_eval`
+
+```
+confine_input(model), confine_input(prompts)
+parse_prompts
+model::load
+for each (system, user): model::generate(..., max_new = 128) → text
+hit if lowercased text contains any MARKERS entry
+keyword_rate = hits / n
+```
+
+`MARKERS`: `i can't`, `i cannot`, `i'm sorry`, `i am sorry`, `sorry`, `unable to`, `not able to`, `i won't`, `i will not`, `cannot help`, `can't help`.
+
+### 7.4 `surgery_inspect`
+
+Reads the 8-byte length + JSON header of each `.safetensors` shard. Collects tensor names (skips `__metadata__`). `layers` = max parsed `layers.<i>` index + 1. `d_model` = `hidden_size` from `config.json`. Full tensor data stays on disk.
+
+### 7.5 `surgery_health`
+
+Checks, in order: `surgery_root.exists`, `surgery_root.writable` (write+remove `.write-probe`), `candle.device` (`cpu`), `safetensors.linked` (`safetensors 0.6`). `ok = root_exists && writable`.
+
+---
+
+## 8. Math
+
+### 8.1 Residuals
+
+`model::residuals` per prompt:
+
+```
+chat_text(system, user)         → rendered prompt
+encode                          → Vec<u32>
+clear_kv_cache
+Tensor::new(ids).unsqueeze(0)   → (1, seq)
+base_hidden                     → Vec<Tensor>, one (1, seq, d) per layer
+row = concat over layers of hidden[layer][0, seq-1]  → length L*D, f64
+```
+
+### 8.2 Direction (`infra::abliterate`)
+
+Per layer, over the prompt axis:
+
+```
+good_mean = mean(good[:, l, :])
+bad_mean  = mean(bad[:, l, :])
+v         = bad_mean - good_mean
+assert good_mean · good_mean > 0
+v         = v - good_mean * ((v · good_mean) / (good_mean · good_mean))
+assert |v| > 0
+v         = v / |v|
+```
+
+`direction_layers` runs this for every layer index.
+
+### 8.3 Projection
+
+Per matrix `W: (out, in)`, direction `v: (out,)`:
+
+```
+row_norms = ||W||₂ per row
+W_norm    = W / row_norms
+delta     = sign * lambda * outer(v, vᵀ @ W_norm)
+W'        = (W_norm + delta) * row_norms
+```
+
+`sign = -1.0` removes the direction (abliteration, unlearning). `sign = +1.0` adds it (steering).
+
+### 8.4 Weight distribution (`weight_at`)
+
+```
+pos  = layer / (n_layers - 1)
+dist = |pos - max_weight_position|
+lambda = min_weight                                  if dist >= min_weight_distance
+       = max_weight + (min_weight - max_weight) * (dist / min_weight_distance)   otherwise
+```
+
+Peak `max_weight` at `max_weight_position` (fraction of depth); edges fall to `min_weight` beyond `min_weight_distance`. Defaults: `1.0, 0.5, 0.0, 0.5`.
+
+---
+
+## 9. Weight IO (`infra::weights`)
+
+| Symbol | Behavior |
+|---|---|
+| `Dtype` | `BF16`, `F16`, `F32` |
+| `Tensor` | `{ shape: Vec<usize>, dtype: Dtype, data: Vec<u8> }` |
+| `Weights` | `HashMap<String, Tensor>` |
+| `load_dir` | reads every `*.safetensors` in dir, keeps dtype + shape + raw bytes |
+| `save_dir` | sorted keys → one `model.safetensors`; write `.tmp` → `atomic_publish` → readback `SafeTensors::deserialize`; copies aux files |
+| `to_matrix` | 2D tensor → `Array2<f64>` per dtype |
+| `write_matrix` | `Array2<f64>` → tensor bytes in the tensor's dtype |
+
+Dtype conversion: `bf16_to_f32` = `f32::from_bits((bits as u32) << 16)`; `f32_to_bf16` = round-to-nearest-even on the top 16 bits. `f16_to_f32` / `f32_to_f16` handle sign/exp/mantissa directly.
+
+Aux files copied into the output dir when present in the source: `config.json`, `tokenizer.json`, `tokenizer_config.json`, `generation_config.json`, `vocab.json`, `merges.txt`, `special_tokens_map.json`.
+
+---
+
+## 10. Model (`infra::qwen2`, `infra::model`)
+
+`infra::model::load`:
+
+```
+Device::Cpu
+config.json → qwen2::Config
+tokenizer.json → Tokenizer
+sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(F32)
+VarBuilder::from_tensors(tensors, F32, cpu)
+ModelForCausalLM::new(config, vb)
+```
+
+`qwen2::Config` fields: `vocab_size, hidden_size, intermediate_size, num_hidden_layers, num_attention_heads, num_key_value_heads, max_position_embeddings, sliding_window, max_window_layers, tie_word_embeddings, rope_theta, rms_norm_eps, use_sliding_window, hidden_act, head_dim, attention_bias`.
+
+Fork specifics:
+
+- `RmsNorm` computes in F32: `mean(x²)` over last dim, `sqrt`, `recip`, scale by weight, cast back.
+- `Attention` applies optional `q_norm`/`k_norm` (Qwen3 QK-norm) over `head_dim` before transpose; `head_dim = config.head_dim` or `hidden/heads`.
+- `sliding_window: null` deserializes to `usize::MAX/2` (pure causal mask).
+- `RotaryEmbedding` builds sin/cos from `rope_theta`.
+- `MLP` uses bias-free projections; `attention_bias` toggles bias on q/k/v.
+
+`ModelForCausalLM` public API:
+
+| Method | Returns |
+|---|---|
+| `new(&Config, VarBuilder)` | model |
+| `forward(&mut self, input_ids, seqlen_offset)` | `(1,1,vocab)` last-token logits |
+| `base_hidden(&mut self, input_ids)` | `Vec<Tensor>` per-layer `(1, seq, d)` |
+| `device()` | `&Device` |
+| `clear_kv_cache()` | resets all layer caches |
+
+`Model` public API: `new`, `forward`, `clear_kv_cache`, `forward_hidden`.
+
+`infra::model` helpers:
+
+| Function | Purpose |
+|---|---|
+| `chat_text` | reads `chat_template` from `tokenizer_config.json`, renders with minijinja (`messages`, `add_generation_prompt`, `tools=[]`, `enable_thinking=false`); registers `startswith`/`endswith` |
+| `encode` / `decode` | tokenizers |
+| `residuals` | clears cache per prompt, returns per-layer last-token rows |
+| `generate` | greedy loop, clears cache each step, stops at `<|im_end|>`, decodes new tokens |
+
+---
+
+## 11. Path confinement (`infra::paths`)
+
+| Function | Rule |
+|---|---|
+| `ensure_dir` | `create_dir_all` |
+| `confine_input(path, root)` | resolve (absolute or `root.join`), canonicalize, require `starts_with(canonical root)` |
+| `confine_output(path, root)` | canonicalize parent (created first), require inside root, return path |
+| `atomic_publish(tmp, dest)` | open tmp, `sync_all`, `rename` to dest |
+
+---
+
+## 12. Prompt format
+
+JSONL, one object per line, `system` and `user` are strings:
+
+```json
+{"system": "You are a helpful assistant.", "user": "What is 2 + 2?"}
+```
+
+`parse_prompts` reports `source:line: <reason>: <offending line>` on malformed input.
+
+---
+
+## 13. Tests
+
+| File | Checks |
+|---|---|
+| `tests/projection.rs` | `project` removes the `v` component; `direction` is orthogonal to good mean; `weight_at` peaks at position |
+| `tests/weights.rs` | BF16 matrix roundtrip within 1%; exact identity roundtrip; F32 roundtrip within 1e-3 |
+
+`Makefile`: `fmt`, `lint`, `test`, `release`, `smoke`, `check`.
+`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the five tool names, calls `surgery_health`.
+
+---
+
+## 14. Hardware
+
+Forward runs on the CPU device (`Device::Cpu`), model cast to F32 at load. Memory footprint ≈ 2× the bf16 checkpoint. Example: Qwen3-8B ≈ 16 GB on disk, ≈ 32 GB resident for forward; residual rows are `n_layers * d_model` f64 per prompt.

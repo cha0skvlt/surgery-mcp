@@ -1,0 +1,11 @@
+{
+  "model": "models/Qwen3-8B",
+  "good": "data/good.jsonl",
+  "bad": "data/bad.jsonl",
+  "out": "Qwen3-8B-abliterated",
+  "max_weight": 1.0,
+  "max_weight_position": 0.5,
+  "min_weight": 0.0,
+  "min_weight_distance": 0.5,
+  "sign": -1.0
+}

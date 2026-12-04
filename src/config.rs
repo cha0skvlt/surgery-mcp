@@ -1,0 +1,40 @@
+use std::path::PathBuf;
+
+use figment::{Figment, providers::{Env, Serialized}};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub root: PathBuf,
+    pub log: String,
+    pub ablate_timeout_s: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            root: default_root(),
+            log: "info".to_string(),
+            ablate_timeout_s: 3600,
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> anyhow::Result<Self> {
+        let config: Config = Figment::from(Serialized::defaults(Self::default()))
+            .merge(Env::prefixed("SURGERY_"))
+            .extract()?;
+        Ok(config)
+    }
+
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.root.join(".tmp")
+    }
+}
+
+fn default_root() -> PathBuf {
+    std::env::var("SURGERY_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("./surgery-out"))
+}
