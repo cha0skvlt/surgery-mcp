@@ -1,6 +1,6 @@
 # surgery-mcp
 
-**A Rust MCP server that edits LLM weights in place** — inspect, per-layer residuals, abliterate, eval, health. The candle engine runs on the CPU device and weights stay in HF safetensors.
+**A Rust MCP server that edits LLM weights in place** — inspect, per-layer residuals, abliterate, eval, health. The candle engine runs on CPU or Metal (`SURGERY_DEVICE`) and weights stay in HF safetensors.
 
 ![Rust](https://img.shields.io/badge/rust-edition_2024-000000?logo=rust&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-rmcp_3.10-6E4AFF)
@@ -40,7 +40,7 @@ cargo build --release
 ```
 
 An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on the
-CPU device; memory footprint is about twice the bf16 checkpoint.
+Forward device via `SURGERY_DEVICE` (`cpu` or `metal`); memory footprint is about twice the bf16 checkpoint.
 
 ### Wire it into CHA0S AOE
 
@@ -90,7 +90,7 @@ adds it (steering).
 ## Design in three lines
 
 - **Rust owns the pipeline.** Server, timing, projection, atomic write — one binary, one language.
-- **candle is the engine.** CPU device, safetensors native, per-layer hidden states.
+- **candle is the engine.** CPU or Metal device, safetensors native, per-layer hidden states.
 - **One door.** Every write goes through `weights::save_dir` with temp, sync, rename, readback.
 - **Sharded output.** Writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` when the model exceeds `SURGERY_MAX_SHARD_BYTES`, and copies the full source model directory.
 
@@ -118,3 +118,4 @@ redistribute it; do not use it to ship a product that competes with this softwar
 or with a product the licensor provides using it.
 
 Required Notice: Copyright 2026 cha0skvlt (https://github.com/cha0skvlt)
+An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on `SURGERY_DEVICE` (`cpu` or `metal`); the Metal path is verified on F32. Memory footprint is about twice the bf16 checkpoint.

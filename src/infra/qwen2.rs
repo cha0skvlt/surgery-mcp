@@ -113,8 +113,8 @@ impl RotaryEmbedding {
         let (_b_sz, _h, seq_len, _n_embd) = q.dims4()?;
         let cos = self.cos.narrow(0, seqlen_offset, seq_len)?;
         let sin = self.sin.narrow(0, seqlen_offset, seq_len)?;
-        let q_embed = candle_nn::rotary_emb::rope(&q.contiguous()?, &cos, &sin)?;
-        let k_embed = candle_nn::rotary_emb::rope(&k.contiguous()?, &cos, &sin)?;
+        let q_embed = candle_nn::rotary_emb::rope_slow(&q.contiguous()?, &cos, &sin)?;
+        let k_embed = candle_nn::rotary_emb::rope_slow(&k.contiguous()?, &cos, &sin)?;
         Ok((q_embed, k_embed))
     }
 }
@@ -259,7 +259,11 @@ impl Attention {
                 None => attn_weights,
                 Some(mask) => attn_weights.broadcast_add(mask)?,
             };
-            let attn_weights = candle_nn::ops::softmax_last_dim(&attn_weights)?;
+            let aw = attn_weights.to_dtype(DType::F32)?;
+            let max = aw.max_keepdim(D::Minus1)?;
+            let exp = aw.broadcast_sub(&max)?.exp()?;
+            let sum = exp.sum_keepdim(D::Minus1)?;
+            let attn_weights = exp.broadcast_div(&sum)?.to_dtype(attn_weights.dtype())?;
             attn_weights.matmul(&value_states)?
         };
         attn_output

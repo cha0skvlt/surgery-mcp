@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub root: PathBuf,
     pub log: String,
+    pub device: String,
     pub ablate_timeout_s: u64,
     pub batch_size: usize,
     pub max_shard_bytes: u64,
@@ -19,6 +20,7 @@ impl Default for Config {
         Self {
             root: default_root(),
             log: "info".to_string(),
+            device: "cpu".to_string(),
             ablate_timeout_s: 3600,
             batch_size: 8,
             max_shard_bytes: 5 * 1024 * 1024 * 1024,

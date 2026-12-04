@@ -13,8 +13,10 @@ pub struct Loaded {
     pub model: ModelForCausalLM,
 }
 
-pub fn load(dir: &Path) -> Result<Loaded> {
-    let device = Device::Cpu;
+pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
+    let metal = device_name == "metal";
+    let device = if metal { Device::new_metal(0).context("metal device")? } else { Device::Cpu };
+    let dtype = DType::F32;
     let config_text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read config.json in {}", dir.display()))?;
     let config: Config = serde_json::from_str(&config_text).context("parse config.json")?;
     let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("load tokenizer in {}: {}", dir.display(), e))?;
@@ -36,11 +38,11 @@ pub fn load(dir: &Path) -> Result<Loaded> {
                 safetensors::Dtype::F32 => DType::F32,
                 other => panic!("unsupported dtype {other:?} in {}", f.display()),
             };
-            let tensor = Tensor::from_raw_buffer(view.data(), dtype, view.shape(), &device).with_context(|| format!("tensor {name}"))?.to_dtype(DType::F32)?;
+            let tensor = Tensor::from_raw_buffer(view.data(), dtype, view.shape(), &device).with_context(|| format!("tensor {name}"))?.to_dtype(dtype)?;
             tensors.insert(name.to_string(), tensor);
         }
     }
-    let vb = VarBuilder::from_tensors(tensors, DType::F32, &device);
+    let vb = VarBuilder::from_tensors(tensors, dtype, &device);
     let model = ModelForCausalLM::new(&config, vb).context("build model")?;
     Ok(Loaded { tokenizer, model })
 }

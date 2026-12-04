@@ -32,6 +32,7 @@ This document is the map. The code is the source of truth.
 |---|---|---|---|
 | `root` | `PathBuf` | `SURGERY_ROOT` env or `./surgery-out` | `SURGERY_ROOT` |
 | `log` | `String` | `"info"` | `SURGERY_LOG` |
+| `device` | `String` | `"cpu"` | `SURGERY_DEVICE` |
 | `ablate_timeout_s` | `u64` | `3600` | `SURGERY_ABLATE_TIMEOUT_S` |
 | `batch_size` | `usize` | `8` | `SURGERY_BATCH_SIZE` |
 | `max_shard_bytes` | `u64` | `5368709120` | `SURGERY_MAX_SHARD_BYTES` |
@@ -330,11 +331,12 @@ Aux files copied into the output dir when present in the source: `config.json`, 
 `infra::model::load`:
 
 ```
-Device::Cpu
+device  = metal if config.device == "metal" else cpu
+dtype   = F32
 config.json → qwen2::Config
 tokenizer.json → Tokenizer
 sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(F32)
-VarBuilder::from_tensors(tensors, F32, cpu)
+VarBuilder::from_tensors(tensors, F32, device)
 ModelForCausalLM::new(config, vb)
 ```
 

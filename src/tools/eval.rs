@@ -28,7 +28,7 @@ pub fn eval(ctx: &SurgeryContext, model: &str, prompts: &str) -> Result<EvalRepo
     let text = std::fs::read_to_string(&prompts_path).with_context(|| format!("read {}", prompts_path.display()))?;
     let pairs = parse_prompts(&text, &prompts_path.display().to_string())?;
     let clf = ctx.config.classifier_dir.as_ref().map(|d| classifier::Classifier::load(d)).transpose()?;
-    let mut loaded = model::load(&dir)?;
+    let mut loaded = model::load(&dir, &ctx.config.device)?;
     let mut hits = 0;
     for (system, user) in &pairs {
         let generated = model::generate(&mut loaded.model, &loaded.tokenizer, &dir, system, user, 128)?;

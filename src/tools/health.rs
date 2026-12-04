@@ -27,7 +27,7 @@ pub fn health(ctx: &SurgeryContext) -> HealthReport {
     checks.push(Check {
         name: "candle.device".to_string(),
         status: "OK".to_string(),
-        detail: "cpu".to_string(),
+        detail: ctx.config.device.clone(),
     });
     checks.push(Check {
         name: "safetensors.linked".to_string(),

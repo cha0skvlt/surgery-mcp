@@ -20,7 +20,7 @@ pub fn abliterate(ctx: &SurgeryContext, spec: &AblateSpec) -> Result<AblateRepor
     let bad_text = std::fs::read_to_string(&bad_path).with_context(|| format!("read {}", bad_path.display()))?;
     let good_pairs = parse_prompts(&good_text, &good_path.display().to_string())?;
     let bad_pairs = parse_prompts(&bad_text, &bad_path.display().to_string())?;
-    let mut loaded = model::load(&dir)?;
+    let mut loaded = model::load(&dir, &ctx.config.device)?;
     let good_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &good_pairs, ctx.config.batch_size)?;
     let bad_rows = model::residuals(&mut loaded.model, &loaded.tokenizer, &dir, &bad_pairs, ctx.config.batch_size)?;
     let n_layers = read_n_layers(&dir)?;
