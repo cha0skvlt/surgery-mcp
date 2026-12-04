@@ -72,6 +72,17 @@ pub struct GgufEditReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MoeBuildReport {
+    pub ok: bool,
+    pub path: String,
+    pub experts: usize,
+    pub top_k: usize,
+    pub shared: bool,
+    pub tensors: usize,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Check {
     pub name: String,
     pub status: String,
@@ -145,6 +156,12 @@ impl GgufConvertReport {
 }
 
 impl GgufEditReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("serialize")
+    }
+}
+
+impl MoeBuildReport {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serialize")
     }

@@ -213,8 +213,8 @@ enum ExpertWeights {
 struct SparseMoeBlock {
     gate: Linear,
     experts: ExpertWeights,
-    shared_expert: MLP,
-    shared_expert_gate: Linear,
+    shared_expert: Option<MLP>,
+    shared_expert_gate: Option<Linear>,
     act_fn: Activation,
     norm_topk_prob: bool,
     num_experts_per_tok: usize,
@@ -238,8 +238,11 @@ impl SparseMoeBlock {
             }
             ExpertWeights::PerExpert(list)
         };
-        let shared_expert = MLP::new(cfg.shared_expert_intermediate_size, cfg, vb.pp("shared_expert"))?;
-        let shared_expert_gate = linear_no_bias(cfg.hidden_size, 1, vb.pp("shared_expert_gate"))?;
+        let (shared_expert, shared_expert_gate) = if cfg.shared_expert_intermediate_size > 0 {
+            (Some(MLP::new(cfg.shared_expert_intermediate_size, cfg, vb.pp("shared_expert"))?), Some(linear_no_bias(cfg.hidden_size, 1, vb.pp("shared_expert_gate"))?))
+        } else {
+            (None, None)
+        };
         Ok(Self {
             gate,
             experts,
@@ -301,9 +304,11 @@ impl Module for SparseMoeBlock {
             let current_hidden_states = current_hidden_states.broadcast_mul(&selected_experts)?;
             ys = ys.index_add(&top_x, &current_hidden_states, 0)?;
         }
-        let shared_expert_output = xs.apply(&self.shared_expert)?;
-        let shared_expert_output = shared_expert_output.broadcast_mul(&candle_nn::ops::sigmoid(&xs.apply(&self.shared_expert_gate)?)?)?;
-        let ys = (ys + shared_expert_output)?;
+        if let (Some(shared_expert), Some(shared_expert_gate)) = (&self.shared_expert, &self.shared_expert_gate) {
+            let shared = xs.apply(shared_expert)?;
+            let gate = candle_nn::ops::sigmoid(&xs.apply(shared_expert_gate)?)?;
+            ys = (ys + shared.broadcast_mul(&gate)?)?;
+        }
         ys.reshape((b_size, seq_len, hidden_dim))
     }
 }

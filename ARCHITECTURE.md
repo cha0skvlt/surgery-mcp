@@ -15,7 +15,7 @@ This document is the map. The code is the source of truth.
 | Entry | `src/main.rs` `#[tokio::main] main` |
 | Startup | `dotenvy::dotenv()` → `Config::load()` → tracing to **stderr** → `ensure_dir(root)` → wipe `.tmp` → serve |
 | Tool execution | `tokio::task::spawn_blocking` + `tokio::time::timeout` |
-| Timeout source | `surgery_abliterate`, `surgery_residuals`, `surgery_gguf_to_f16`, `surgery_gguf_edit`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
+| Timeout source | `surgery_abliterate`, `surgery_residuals`, `surgery_gguf_to_f16`, `surgery_gguf_edit`, `surgery_moe_build`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
 | Timeout result | `bail!("operation exceeded {n}s")` returned as a `Failure` payload |
 | Error payload | `Failure { ok: false, error: <full anyhow chain via {:#}>, hint: Option }` |
 | Success payload | `CallToolResult::success` with pretty JSON text |
@@ -64,6 +64,7 @@ surgery-mcp/
 │   │   ├── mod.rs
 │   │   ├── spec.rs        AblateSpec, InspectSpec
 │   │   └── report.rs      AblateReport, InspectReport, ResidualsReport, EvalReport,
+│   │                      GgufReport, GgufConvertReport, GgufEditReport, MoeBuildReport,
 │   │                      Check, HealthReport, Failure (+ to_json impls)
 │   ├── infra/
 │   │   ├── mod.rs
@@ -82,7 +83,8 @@ surgery-mcp/
 │       ├── residuals.rs   residuals(), parse_prompts()
 │       ├── eval.rs        eval(), MARKERS
 │       ├── inspect.rs     inspect(), read_header()
-│       ├── gguf.rs        gguf_inspect()
+│       ├── gguf.rs        gguf_inspect(), gguf_to_f16(), gguf_edit()
+│       ├── moe.rs         moe_build()
 │       └── health.rs      health()
 ├── tests/
 │   ├── projection.rs      project, direction, weight_at
@@ -104,7 +106,7 @@ main.rs
   → config.rs
   → domain::{spec, report}
   → infra::paths
-  → tools::{abliterate, residuals, eval, inspect, health}
+  → tools::{abliterate, residuals, eval, inspect, gguf, moe, health}
 
 tools::abliterate
   → infra::weights (load_dir, save_dir, to_matrix, write_matrix)
@@ -133,6 +135,10 @@ tools::gguf
 
 tools::health
   → infra::paths (via ctx.root)
+
+tools::moe
+  → infra::weights (load_dir, save_dir, Tensor, Weights)
+  → infra::paths (confine_input, atomic_publish)
 
 infra::model
   → infra::qwen2 (Config, ModelForCausalLM)
@@ -170,6 +176,7 @@ pub struct EvalReport     { ok: bool, model: String, method: String, keyword_rat
 pub struct GgufReport     { ok: bool, path: String, tensors: usize, dtypes: Vec<(String, usize)>, sample: String, sample_finite: bool, elapsed_ms: u64 }
 pub struct GgufConvertReport { ok: bool, path: String, tensors: usize, shards: usize, total_bytes: u64, elapsed_ms: u64 }
 pub struct GgufEditReport { ok: bool, path: String, tensors: usize, edited: usize, shards: usize, total_bytes: u64, elapsed_ms: u64 }
+pub struct MoeBuildReport { ok: bool, path: String, experts: usize, top_k: usize, shared: bool, tensors: usize, elapsed_ms: u64 }
 pub struct Check          { name: String, status: String, detail: String }
 pub struct HealthReport   { ok: bool, root: String, root_writable: bool, checks: Vec<Check>, elapsed_ms: u64 }
 pub struct Failure        { ok: bool, error: String, hint: Option<String> }
@@ -181,7 +188,7 @@ pub struct Failure        { ok: bool, error: String, hint: Option<String> }
 
 ## 6. Tool surface
 
-Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `InspectArgs`, `GgufArgs`).
+Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `InspectArgs`, `GgufArgs`, `GgufToF16Args`, `GgufEditArgs`, `MoeBuildArgs`).
 
 | Tool | Args | Handler | Returns |
 |---|---|---|---|
@@ -192,6 +199,7 @@ Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `I
 | `surgery_gguf_inspect` | `path` | `tools::gguf::gguf_inspect` | `GgufReport` |
 | `surgery_gguf_to_f16` | `path`, `out` | `tools::gguf::gguf_to_f16` | `GgufConvertReport` |
 | `surgery_gguf_edit` | `path`, `out`, `direction`, `sign`, `max_weight`, `max_weight_position`, `min_weight`, `min_weight_distance` | `tools::gguf::gguf_edit` | `GgufEditReport` |
+| `surgery_moe_build` | `source`, `out`, `experts`, `top_k`, `shared` | `tools::moe::moe_build` | `MoeBuildReport` |
 | `surgery_health` | — | `tools::health::health` | `HealthReport` |
 
 Every string path is relative to `SURGERY_ROOT` or absolute under it. Responses carry absolute paths.
@@ -222,7 +230,7 @@ for each tensor whose name ends with "o_proj.weight" or "down_proj.weight":
     W       = to_matrix(tensor)
     W'      = project(W, v, lambda, sign)
     write_matrix(tensor, W')
-save_dir(Weights, out, root, src)        → absolute path
+save_dir(Weights, out, root, src, max_shard_bytes)  → absolute path
 ```
 
 Output: `out/model.safetensors` plus aux files copied from the source model dir.
@@ -302,6 +310,24 @@ ffn_down orientation: transpose when cols == dim, transpose back after projectio
 ```
 
 Layer index from `blk.<i>.`; `λ` from `weight_at(layer, n_layers, ...)`. Output: f16 safetensors shards + index.
+
+### 7.9 `surgery_moe_build`
+
+```
+confine_input(source)
+load_dir(source), read config.json
+copy all tensors except mlp.{gate,up,down}_proj.weight
+per layer:
+  experts.<e>.{gate,up,down}_proj.weight = dense MLP copy (e in 0..experts)
+  gate.weight = zeros [experts, hidden]
+  shared: shared_expert.{gate,up,down}_proj.weight = dense MLP copy; shared_expert_gate.weight = zeros [1, hidden]
+config: model_type qwen2_moe, architectures Qwen2MoeForCausalLM, num_experts, num_experts_per_tok,
+        moe_intermediate_size, shared_expert_intermediate_size (0 when shared=false), decoder_sparse_step 1,
+        norm_topk_prob true, max_window_layers = layers, use_sliding_window false, sliding_window = max_position_embeddings
+save_dir(shards + aux), then overwrite config.json
+```
+
+Zero router with identical experts gives uniform routing; the MoE output equals the dense MLP.
 
 ---
 
@@ -390,11 +416,12 @@ Aux files: every non-safetensors file in the source dir is copied into the outpu
 ```
 device  = metal if config.device == "metal" else cpu
 dtype   = F16 on metal, F32 on cpu
-config.json → qwen2::Config
+config.json → Value; model_type
 tokenizer.json → Tokenizer
 sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(dtype)
 VarBuilder::from_tensors(tensors, dtype, device)
-ModelForCausalLM::new(config, vb)
+model_type == "qwen2_moe" → qwen2_moe::Model::new(cfg, vb) → Engine::Moe
+otherwise                  → qwen2::ModelForCausalLM::new(cfg, vb) → Engine::Dense
 ```
 
 `Engine` selects the model from `config.json` `model_type`: `qwen2_moe` → `qwen2_moe::Model`, otherwise `qwen2::ModelForCausalLM`. `qwen2_moe::SparseMoeBlock` loads fused experts (`experts.gate_up_proj`, `experts.down_proj`) and per-expert experts (`experts.<i>.{gate,up,down}_proj`).
@@ -415,12 +442,11 @@ Fork specifics:
 |---|---|
 | `new(&Config, VarBuilder)` | model |
 | `forward(&mut self, input_ids, seqlen_offset)` | `(1,1,vocab)` last-token logits |
-| `base_hidden(&mut self, input_ids)` | `Vec<Tensor>` per-layer `(1, seq, d)` |
 | `base_hidden_masked(&mut self, input_ids, key_mask)` | `Vec<Tensor>` per-layer `(b, seq, d)`, causal+padding mask |
 | `device()` | `&Device` |
 | `clear_kv_cache()` | resets all layer caches |
 
-`Model` public API: `new`, `forward`, `clear_kv_cache`, `forward_hidden`, `forward_hidden_masked`.
+`Model` public API: `new`, `forward`, `clear_kv_cache`, `forward_hidden_masked`, `device`.
 
 `infra::model` helpers:
 
@@ -466,7 +492,7 @@ JSONL, one object per line, `system` and `user` are strings:
 | `tests/sharding.rs` | sharded save writes index + one file per shard; `load_dir` reads all keys back |
 
 `Makefile`: `fmt`, `lint`, `test`, `release`, `smoke`, `check`.
-`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the seven tool names, calls `surgery_health`.
+`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the nine tool names, calls `surgery_health`.
 
 ---
 

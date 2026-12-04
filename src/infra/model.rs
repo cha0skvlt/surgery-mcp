@@ -79,12 +79,14 @@ pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
             tensors.insert(name.to_string(), tensor);
         }
     }
+    let has_attn_bias = tensors.keys().any(|k| k.ends_with("self_attn.q_proj.bias"));
     let vb = VarBuilder::from_tensors(tensors, dtype, &device);
     let model = if model_type == "qwen2_moe" {
         let cfg: qwen2_moe::Config = serde_json::from_value(raw).context("parse qwen2_moe config")?;
         Engine::Moe(qwen2_moe::Model::new(&cfg, vb).context("build moe model")?)
     } else {
-        let cfg: qwen2::Config = serde_json::from_value(raw).context("parse qwen2 config")?;
+        let mut cfg: qwen2::Config = serde_json::from_value(raw).context("parse qwen2 config")?;
+        cfg.attention_bias = has_attn_bias;
         Engine::Dense(qwen2::ModelForCausalLM::new(&cfg, vb).context("build model")?)
     };
     Ok(Loaded { tokenizer, model })

@@ -3,6 +3,7 @@ pub mod eval;
 pub mod gguf;
 pub mod health;
 pub mod inspect;
+pub mod moe;
 pub mod residuals;
 
 use std::sync::Arc;

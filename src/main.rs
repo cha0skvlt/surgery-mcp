@@ -11,7 +11,7 @@ use surgery_mcp::domain::report::Failure;
 use surgery_mcp::domain::spec::AblateSpec;
 use surgery_mcp::infra::paths::ensure_dir;
 use surgery_mcp::tools::SurgeryContext;
-use surgery_mcp::tools::{abliterate, eval, gguf, health, inspect, residuals};
+use surgery_mcp::tools::{abliterate, eval, gguf, health, inspect, moe, residuals};
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct AblateArgs {
@@ -53,6 +53,15 @@ struct GgufEditArgs {
     max_weight_position: f64,
     min_weight: f64,
     min_weight_distance: f64,
+}
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
+struct MoeBuildArgs {
+    source: String,
+    out: String,
+    experts: usize,
+    top_k: usize,
+    shared: bool,
 }
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
@@ -217,6 +226,25 @@ impl SurgeryServer {
         let min_weight_distance = args.min_weight_distance;
         let timeout = Duration::from_secs(ctx.config.ablate_timeout_s);
         let work = move || gguf::gguf_edit(&ctx, &path, &out, &direction, sign, max_weight, max_weight_position, min_weight, min_weight_distance);
+        match Self::blocking(timeout, work).await {
+            Ok(report) => json(&report),
+            Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),
+        }
+    }
+
+    #[tool(description = "Build a Qwen2-MoE model from a dense Qwen2 model: experts, router, optional shared expert.")]
+    async fn surgery_moe_build(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(args): rmcp::handler::server::wrapper::Parameters<MoeBuildArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let source = args.source.clone();
+        let out = args.out.clone();
+        let experts = args.experts;
+        let top_k = args.top_k;
+        let shared = args.shared;
+        let timeout = Duration::from_secs(ctx.config.ablate_timeout_s);
+        let work = move || moe::moe_build(&ctx, &source, &out, experts, top_k, shared);
         match Self::blocking(timeout, work).await {
             Ok(report) => json(&report),
             Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),

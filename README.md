@@ -5,7 +5,7 @@
 ![Rust](https://img.shields.io/badge/rust-edition_2024-000000?logo=rust&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-rmcp_3.10-6E4AFF)
 ![candle](https://img.shields.io/badge/candle-0.8-FF6F00)
-![Tools](https://img.shields.io/badge/tools-8-6E4AFF)
+![Tools](https://img.shields.io/badge/tools-9-6E4AFF)
 ![Tests](https://img.shields.io/badge/tests-9_passing-2ea043)
 ![License](https://img.shields.io/badge/license-PolyForm_Shield_1.0.0-blue)
 ![Status](https://img.shields.io/badge/status-shipped-2ea043)
@@ -32,8 +32,9 @@
 | `surgery_gguf_inspect` — GGUF tensor count, dtypes, dequantized sample | ✅ |
 | `surgery_gguf_to_f16` — GGUF to f16 safetensors shards, bounded memory | ✅ |
 | `surgery_gguf_edit` — apply a per-layer direction to GGUF tensors, write f16 | ✅ |
+| `surgery_moe_build` — build a Qwen2-MoE from a dense model: experts, router, shared | ✅ |
 
-Eight tools. Every one runs only when the agent calls it.
+Nine tools. Every one runs only when the agent calls it.
 
 ## Quick start
 
