@@ -20,6 +20,7 @@ EXPECTED_TOOLS = {
     "surgery_inspect",
     "surgery_health",
     "surgery_gguf_inspect",
+    "surgery_gguf_to_f16",
 }
 
 

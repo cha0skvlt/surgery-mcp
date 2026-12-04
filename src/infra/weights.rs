@@ -59,6 +59,14 @@ pub fn load_dir(dir: &Path) -> Result<Weights> {
     Ok(map)
 }
 
+pub fn serialize_entries(entries: &[(String, Vec<usize>, Vec<u8>)]) -> Result<Vec<u8>> {
+    let tensors: Vec<(String, safetensors::tensor::TensorView)> = entries
+        .iter()
+        .map(|(name, shape, data)| Ok::<_, anyhow::Error>((name.clone(), safetensors::tensor::TensorView::new(StDtype::F16, shape.clone(), data)?)))
+        .collect::<Result<_>>()?;
+    safetensors::serialize(tensors, None).context("serialize safetensors")
+}
+
 fn serialize_shard(map: &Weights, keys: &[&String]) -> Result<Vec<u8>> {
     let owned: Vec<Vec<u8>> = keys.iter().map(|k| map[*k].data.clone()).collect();
     let tensors: Vec<(String, safetensors::tensor::TensorView)> = keys
@@ -72,7 +80,7 @@ fn serialize_shard(map: &Weights, keys: &[&String]) -> Result<Vec<u8>> {
     safetensors::serialize(tensors, None).context("serialize safetensors")
 }
 
-fn publish_file(bytes: &[u8], dest: &Path) -> Result<()> {
+pub fn publish_file(bytes: &[u8], dest: &Path) -> Result<()> {
     let tmp = dest.with_extension("tmp");
     std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
     atomic_publish(&tmp, dest)?;
@@ -200,7 +208,7 @@ fn f16_to_f32(bits: u16) -> f32 {
     if sign == 1 { -value } else { value }
 }
 
-fn f32_to_f16(value: f32) -> u16 {
+pub fn f32_to_f16(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 31) & 1) as u16;
     let exp = ((bits >> 23) & 0xff) as i32;

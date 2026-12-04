@@ -51,6 +51,16 @@ pub struct GgufReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GgufConvertReport {
+    pub ok: bool,
+    pub path: String,
+    pub tensors: usize,
+    pub shards: usize,
+    pub total_bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Check {
     pub name: String,
     pub status: String,
@@ -112,6 +122,12 @@ impl EvalReport {
 }
 
 impl GgufReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("serialize")
+    }
+}
+
+impl GgufConvertReport {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serialize")
     }

@@ -38,6 +38,12 @@ struct GgufArgs {
 }
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
+struct GgufToF16Args {
+    path: String,
+    out: String,
+}
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
 struct InspectArgs {
     model: String,
 }
@@ -161,6 +167,22 @@ impl SurgeryServer {
         let path = args.path.clone();
         let timeout = Duration::from_secs(120);
         let work = move || gguf::gguf_inspect(&ctx, &path);
+        match Self::blocking(timeout, work).await {
+            Ok(report) => json(&report),
+            Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),
+        }
+    }
+
+    #[tool(description = "Convert a GGUF file to f16 safetensors shards.")]
+    async fn surgery_gguf_to_f16(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(args): rmcp::handler::server::wrapper::Parameters<GgufToF16Args>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let path = args.path.clone();
+        let out = args.out.clone();
+        let timeout = Duration::from_secs(ctx.config.ablate_timeout_s);
+        let work = move || gguf::gguf_to_f16(&ctx, &path, &out);
         match Self::blocking(timeout, work).await {
             Ok(report) => json(&report),
             Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),

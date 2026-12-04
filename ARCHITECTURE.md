@@ -15,7 +15,7 @@ This document is the map. The code is the source of truth.
 | Entry | `src/main.rs` `#[tokio::main] main` |
 | Startup | `dotenvy::dotenv()` → `Config::load()` → tracing to **stderr** → `ensure_dir(root)` → wipe `.tmp` → serve |
 | Tool execution | `tokio::task::spawn_blocking` + `tokio::time::timeout` |
-| Timeout source | `surgery_abliterate`, `surgery_residuals`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
+| Timeout source | `surgery_abliterate`, `surgery_residuals`, `surgery_gguf_to_f16`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
 | Timeout result | `bail!("operation exceeded {n}s")` returned as a `Failure` payload |
 | Error payload | `Failure { ok: false, error: <full anyhow chain via {:#}>, hint: Option }` |
 | Success payload | `CallToolResult::success` with pretty JSON text |
@@ -163,6 +163,7 @@ pub struct InspectReport  { ok: bool, model: String, layers: usize, d_model: usi
 pub struct ResidualsReport{ ok: bool, path: String, n: usize, dim: usize, elapsed_ms: u64 }
 pub struct EvalReport     { ok: bool, model: String, method: String, keyword_rate: f64, n: usize, elapsed_ms: u64 }
 pub struct GgufReport     { ok: bool, path: String, tensors: usize, dtypes: Vec<(String, usize)>, sample: String, sample_finite: bool, elapsed_ms: u64 }
+pub struct GgufConvertReport { ok: bool, path: String, tensors: usize, shards: usize, total_bytes: u64, elapsed_ms: u64 }
 pub struct Check          { name: String, status: String, detail: String }
 pub struct HealthReport   { ok: bool, root: String, root_writable: bool, checks: Vec<Check>, elapsed_ms: u64 }
 pub struct Failure        { ok: bool, error: String, hint: Option<String> }
@@ -183,6 +184,7 @@ Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `I
 | `surgery_eval` | `model, prompts` | `tools::eval::eval` | `EvalReport` |
 | `surgery_inspect` | `model` | `tools::inspect::inspect` | `InspectReport` |
 | `surgery_gguf_inspect` | `path` | `tools::gguf::gguf_inspect` | `GgufReport` |
+| `surgery_gguf_to_f16` | `path`, `out` | `tools::gguf::gguf_to_f16` | `GgufConvertReport` |
 | `surgery_health` | — | `tools::health::health` | `HealthReport` |
 
 Every string path is relative to `SURGERY_ROOT` or absolute under it. Responses carry absolute paths.
@@ -267,6 +269,18 @@ sample_finite = every value is finite
 ```
 
 Dequantization is candle's k-quant path (Q4_K, Q5_0, Q5_K, Q8_0, F16, F32).
+
+### 7.7 `surgery_gguf_to_f16`
+
+```
+confine_input(path), out under root
+gguf::open(path)
+plan shards by elem_count * 2, capped at max_shard_bytes
+per shard: per tensor tensor_f16_bytes (dequant → F16 bytes) → serialize_entries → publish_file (readback)
+total == 1 → model.safetensors; else model-XXXXX-of-XXXXX.safetensors + index.json
+```
+
+One shard in memory at a time.
 
 ---
 
@@ -428,7 +442,7 @@ JSONL, one object per line, `system` and `user` are strings:
 | `tests/classifier.rs` | `refusal_indices` picks refusal labels and rejects negated/generic labels |
 
 `Makefile`: `fmt`, `lint`, `test`, `release`, `smoke`, `check`.
-`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the six tool names, calls `surgery_health`.
+`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the seven tool names, calls `surgery_health`.
 
 ---
 

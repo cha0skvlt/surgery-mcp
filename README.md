@@ -5,7 +5,7 @@
 ![Rust](https://img.shields.io/badge/rust-edition_2024-000000?logo=rust&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-rmcp_3.10-6E4AFF)
 ![candle](https://img.shields.io/badge/candle-0.8-FF6F00)
-![Tools](https://img.shields.io/badge/tools-6-6E4AFF)
+![Tools](https://img.shields.io/badge/tools-7-6E4AFF)
 ![Tests](https://img.shields.io/badge/tests-9_passing-2ea043)
 ![License](https://img.shields.io/badge/license-PolyForm_Shield_1.0.0-blue)
 ![Status](https://img.shields.io/badge/status-shipped-2ea043)
@@ -30,8 +30,9 @@
 | `surgery_inspect` — layers, d_model, module names | ✅ |
 | `surgery_health` — offline preflight | ✅ |
 | `surgery_gguf_inspect` — GGUF tensor count, dtypes, dequantized sample | ✅ |
+| `surgery_gguf_to_f16` — GGUF to f16 safetensors shards, bounded memory | ✅ |
 
-Six tools. Every one is an explicit act: the server has no schedule, no
+Seven tools. Every one is an explicit act: the server has no schedule, no
 background worker, and never starts work on its own.
 
 ## Quick start
