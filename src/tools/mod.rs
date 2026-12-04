@@ -1,5 +1,6 @@
 pub mod abliterate;
 pub mod eval;
+pub mod gguf;
 pub mod health;
 pub mod inspect;
 pub mod residuals;

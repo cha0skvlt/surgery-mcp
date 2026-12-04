@@ -40,6 +40,17 @@ pub struct EvalReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GgufReport {
+    pub ok: bool,
+    pub path: String,
+    pub tensors: usize,
+    pub dtypes: Vec<(String, usize)>,
+    pub sample: String,
+    pub sample_finite: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Check {
     pub name: String,
     pub status: String,
@@ -95,6 +106,12 @@ impl HealthReport {
 }
 
 impl EvalReport {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("serialize")
+    }
+}
+
+impl GgufReport {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serialize")
     }

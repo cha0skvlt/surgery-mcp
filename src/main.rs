@@ -11,7 +11,7 @@ use surgery_mcp::domain::report::Failure;
 use surgery_mcp::domain::spec::AblateSpec;
 use surgery_mcp::infra::paths::ensure_dir;
 use surgery_mcp::tools::SurgeryContext;
-use surgery_mcp::tools::{abliterate, eval, health, inspect, residuals};
+use surgery_mcp::tools::{abliterate, eval, gguf, health, inspect, residuals};
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 struct AblateArgs {
@@ -30,6 +30,11 @@ struct AblateArgs {
 struct EvalArgs {
     model: String,
     prompts: String,
+}
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
+struct GgufArgs {
+    path: String,
 }
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
@@ -147,7 +152,22 @@ impl SurgeryServer {
         }
     }
 
-    #[tool(description = "Preflight, offline: root exists and writable, cpu device, safetensors linkage.")]
+    #[tool(description = "Inspect a GGUF file: tensor count, dtypes, and a dequantized sample.")]
+    async fn surgery_gguf_inspect(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(args): rmcp::handler::server::wrapper::Parameters<GgufArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let path = args.path.clone();
+        let timeout = Duration::from_secs(120);
+        let work = move || gguf::gguf_inspect(&ctx, &path);
+        match Self::blocking(timeout, work).await {
+            Ok(report) => json(&report),
+            Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),
+        }
+    }
+
+    #[tool(description = "Preflight, offline: root exists and writable, device, safetensors linkage.")]
     async fn surgery_health(&self) -> Result<CallToolResult, McpError> {
         let report = health::health(&self.ctx);
         json(&report)

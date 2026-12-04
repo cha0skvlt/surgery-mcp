@@ -15,7 +15,7 @@ This document is the map. The code is the source of truth.
 | Entry | `src/main.rs` `#[tokio::main] main` |
 | Startup | `dotenvy::dotenv()` → `Config::load()` → tracing to **stderr** → `ensure_dir(root)` → wipe `.tmp` → serve |
 | Tool execution | `tokio::task::spawn_blocking` + `tokio::time::timeout` |
-| Timeout source | `surgery_abliterate`, `surgery_residuals`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`: 120 s. `surgery_health`: inline |
+| Timeout source | `surgery_abliterate`, `surgery_residuals`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
 | Timeout result | `bail!("operation exceeded {n}s")` returned as a `Failure` payload |
 | Error payload | `Failure { ok: false, error: <full anyhow chain via {:#}>, hint: Option }` |
 | Success payload | `CallToolResult::success` with pretty JSON text |
@@ -70,6 +70,7 @@ surgery-mcp/
 │   │   ├── paths.rs       ensure_dir, confine_input, confine_output, atomic_publish
 │   │   ├── abliterate.rs  weight_at, project, direction, direction_layers
 │   │   ├── classifier.rs  Classifier, refusal_indices (ModernBERT)
+│   │   ├── gguf.rs        Gguf, open, names, info, tensor_f16 (candle gguf_file)
 │   │   ├── weights.rs     Dtype, Tensor, Weights, load_dir, save_dir, to_matrix, write_matrix
 │   │   ├── model.rs       Loaded, load, chat_text, encode, decode, residuals, generate
 │   │   └── qwen2.rs       Qwen2/Qwen3 model: Config, RmsNorm, RotaryEmbedding, MLP,
@@ -80,6 +81,7 @@ surgery-mcp/
 │       ├── residuals.rs   residuals(), parse_prompts()
 │       ├── eval.rs        eval(), MARKERS
 │       ├── inspect.rs     inspect(), read_header()
+│       ├── gguf.rs        gguf_inspect()
 │       └── health.rs      health()
 ├── tests/
 │   ├── projection.rs      project, direction, weight_at
@@ -121,6 +123,10 @@ tools::eval
 tools::inspect
   → infra::paths (confine_input)   [reads safetensors headers + config.json]
 
+tools::gguf
+  → infra::gguf (open, names, info, tensor_f16)
+  → infra::paths (confine_input)
+
 tools::health
   → infra::paths (via ctx.root)
 
@@ -156,6 +162,7 @@ pub struct AblateReport   { ok: bool, path: String, layers: usize, d_model: usiz
 pub struct InspectReport  { ok: bool, model: String, layers: usize, d_model: usize, modules: Vec<String>, elapsed_ms: u64 }
 pub struct ResidualsReport{ ok: bool, path: String, n: usize, dim: usize, elapsed_ms: u64 }
 pub struct EvalReport     { ok: bool, model: String, method: String, keyword_rate: f64, n: usize, elapsed_ms: u64 }
+pub struct GgufReport     { ok: bool, path: String, tensors: usize, dtypes: Vec<(String, usize)>, sample: String, sample_finite: bool, elapsed_ms: u64 }
 pub struct Check          { name: String, status: String, detail: String }
 pub struct HealthReport   { ok: bool, root: String, root_writable: bool, checks: Vec<Check>, elapsed_ms: u64 }
 pub struct Failure        { ok: bool, error: String, hint: Option<String> }
@@ -167,7 +174,7 @@ pub struct Failure        { ok: bool, error: String, hint: Option<String> }
 
 ## 6. Tool surface
 
-Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `InspectArgs`).
+Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `InspectArgs`, `GgufArgs`).
 
 | Tool | Args | Handler | Returns |
 |---|---|---|---|
@@ -175,6 +182,7 @@ Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `I
 | `surgery_residuals` | `model, prompts, out` | `tools::residuals::residuals` | `ResidualsReport` |
 | `surgery_eval` | `model, prompts` | `tools::eval::eval` | `EvalReport` |
 | `surgery_inspect` | `model` | `tools::inspect::inspect` | `InspectReport` |
+| `surgery_gguf_inspect` | `path` | `tools::gguf::gguf_inspect` | `GgufReport` |
 | `surgery_health` | — | `tools::health::health` | `HealthReport` |
 
 Every string path is relative to `SURGERY_ROOT` or absolute under it. Responses carry absolute paths.
@@ -244,7 +252,21 @@ Reads the 8-byte length + JSON header of each `.safetensors` shard. Collects ten
 
 ### 7.5 `surgery_health`
 
-Checks, in order: `surgery_root.exists`, `surgery_root.writable` (write+remove `.write-probe`), `candle.device` (`cpu`), `safetensors.linked` (`safetensors 0.6`). `ok = root_exists && writable`.
+Checks, in order: `surgery_root.exists`, `surgery_root.writable` (write+remove `.write-probe`), `candle.device` (configured device), `safetensors.linked` (`safetensors 0.6`). `ok = root_exists && writable`.
+
+### 7.6 `surgery_gguf_inspect`
+
+```
+confine_input(path)
+gguf::open(path)                        → Content + File
+names()                                 → sorted tensor names
+dtypes histogram over info(name).ggml_dtype
+sample = first name with elem_count <= 100_000_000
+tensor_f16(sample)                      → QTensor::dequantize(Cpu) → F16
+sample_finite = every value is finite
+```
+
+Dequantization is candle's k-quant path (Q4_K, Q5_0, Q5_K, Q8_0, F16, F32).
 
 ---
 
@@ -322,7 +344,7 @@ Peak `max_weight` at `max_weight_position` (fraction of depth); edges fall to `m
 
 Dtype conversion: `bf16_to_f32` = `f32::from_bits((bits as u32) << 16)`; `f32_to_bf16` = round-to-nearest-even on the top 16 bits. `f16_to_f32` / `f32_to_f16` handle sign/exp/mantissa directly.
 
-Aux files copied into the output dir when present in the source: `config.json`, `tokenizer.json`, `tokenizer_config.json`, `generation_config.json`, `vocab.json`, `merges.txt`, `special_tokens_map.json`.
+Aux files: every non-safetensors file in the source dir is copied into the output dir.
 
 ---
 
@@ -406,7 +428,7 @@ JSONL, one object per line, `system` and `user` are strings:
 | `tests/classifier.rs` | `refusal_indices` picks refusal labels and rejects negated/generic labels |
 
 `Makefile`: `fmt`, `lint`, `test`, `release`, `smoke`, `check`.
-`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the five tool names, calls `surgery_health`.
+`scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the six tool names, calls `surgery_health`.
 
 ---
 
