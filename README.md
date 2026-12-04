@@ -93,6 +93,7 @@ adds it (steering).
 
 - **Rust owns the pipeline.** Server, timing, projection, atomic write — one binary, one language.
 - **candle is the engine.** CPU (F32) or Metal (F16) device, safetensors native, per-layer hidden states.
+- **Dense and MoE.** `model_type` selects the Qwen2 dense engine or the Qwen2-MoE engine with fused or per-expert experts.
 - **One door.** Every write goes through `weights::save_dir` with temp, sync, rename, readback.
 - **Sharded output.** Writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` when the model exceeds `SURGERY_MAX_SHARD_BYTES`, and copies the full source model directory.
 

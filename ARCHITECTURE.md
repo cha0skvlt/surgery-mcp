@@ -73,8 +73,9 @@ surgery-mcp/
 │   │   ├── gguf.rs        Gguf, open, names, info, tensor_f16 (candle gguf_file)
 │   │   ├── weights.rs     Dtype, Tensor, Weights, load_dir, save_dir, to_matrix, write_matrix
 │   │   ├── model.rs       Loaded, load, chat_text, encode, decode, residuals, generate
-│   │   └── qwen2.rs       Qwen2/Qwen3 model: Config, RmsNorm, RotaryEmbedding, MLP,
-│   │                      Attention, DecoderLayer, Model, ModelForCausalLM
+│   │   ├── qwen2.rs       Qwen2/Qwen3 dense model: Config, RmsNorm, RotaryEmbedding, MLP,
+│   │   │                  Attention, DecoderLayer, Model, ModelForCausalLM
+│   │   └── qwen2_moe.rs   Qwen2-MoE: fused and per-expert experts, SparseMoeBlock, Model
 │   └── tools/
 │       ├── mod.rs         SurgeryContext
 │       ├── abliterate.rs  abliterate()
@@ -135,6 +136,7 @@ tools::health
 
 infra::model
   → infra::qwen2 (Config, ModelForCausalLM)
+  → infra::qwen2_moe (Config, Model)
   → candle_core, candle_nn, safetensors, tokenizers, minijinja
 
 infra::weights
@@ -381,7 +383,7 @@ Aux files: every non-safetensors file in the source dir is copied into the outpu
 
 ---
 
-## 10. Model (`infra::qwen2`, `infra::model`)
+## 10. Model (`infra::qwen2`, `infra::qwen2_moe`, `infra::model`)
 
 `infra::model::load`:
 
@@ -394,6 +396,8 @@ sorted *.safetensors → Tensor::from_raw_buffer(dtype, shape) → to_dtype(dtyp
 VarBuilder::from_tensors(tensors, dtype, device)
 ModelForCausalLM::new(config, vb)
 ```
+
+`Engine` selects the model from `config.json` `model_type`: `qwen2_moe` → `qwen2_moe::Model`, otherwise `qwen2::ModelForCausalLM`. `qwen2_moe::SparseMoeBlock` loads fused experts (`experts.gate_up_proj`, `experts.down_proj`) and per-expert experts (`experts.<i>.{gate,up,down}_proj`).
 
 `qwen2::Config` fields: `vocab_size, hidden_size, intermediate_size, num_hidden_layers, num_attention_heads, num_key_value_heads, max_position_embeddings, sliding_window, max_window_layers, tie_word_embeddings, rope_theta, rms_norm_eps, use_sliding_window, hidden_act, head_dim, attention_bias`.
 

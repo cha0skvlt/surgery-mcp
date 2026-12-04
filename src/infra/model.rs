@@ -6,11 +6,47 @@ use candle_nn::VarBuilder;
 use minijinja::{context, Environment};
 use tokenizers::Tokenizer;
 
-use crate::infra::qwen2::{Config, ModelForCausalLM};
+use crate::infra::qwen2;
+use crate::infra::qwen2_moe;
+
+pub enum Engine {
+    Dense(qwen2::ModelForCausalLM),
+    Moe(qwen2_moe::Model),
+}
+
+impl Engine {
+    fn clear_kv_cache(&mut self) {
+        match self {
+            Engine::Dense(m) => m.clear_kv_cache(),
+            Engine::Moe(m) => m.clear_kv_cache(),
+        }
+    }
+
+    fn device(&self) -> &Device {
+        match self {
+            Engine::Dense(m) => m.device(),
+            Engine::Moe(m) => m.device(),
+        }
+    }
+
+    fn hidden_masked(&mut self, input: &Tensor, key_mask: &Tensor) -> Result<Vec<Tensor>> {
+        Ok(match self {
+            Engine::Dense(m) => m.base_hidden_masked(input, key_mask)?,
+            Engine::Moe(m) => m.forward_hidden_masked(input, key_mask)?,
+        })
+    }
+
+    fn forward(&mut self, input: &Tensor, offset: usize) -> Result<Tensor> {
+        Ok(match self {
+            Engine::Dense(m) => m.forward(input, offset)?,
+            Engine::Moe(m) => m.forward(input, offset)?,
+        })
+    }
+}
 
 pub struct Loaded {
     pub tokenizer: Tokenizer,
-    pub model: ModelForCausalLM,
+    pub model: Engine,
 }
 
 pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
@@ -18,7 +54,8 @@ pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
     let device = if metal { Device::new_metal(0).context("metal device")? } else { Device::Cpu };
     let dtype = if metal { DType::F16 } else { DType::F32 };
     let config_text = std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read config.json in {}", dir.display()))?;
-    let config: Config = serde_json::from_str(&config_text).context("parse config.json")?;
+    let raw: serde_json::Value = serde_json::from_str(&config_text).context("parse config.json")?;
+    let model_type = raw.get("model_type").and_then(|v| v.as_str()).expect("model_type");
     let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("load tokenizer in {}: {}", dir.display(), e))?;
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("read dir {}", dir.display()))?
@@ -43,14 +80,23 @@ pub fn load(dir: &Path, device_name: &str) -> Result<Loaded> {
         }
     }
     let vb = VarBuilder::from_tensors(tensors, dtype, &device);
-    let model = ModelForCausalLM::new(&config, vb).context("build model")?;
+    let model = if model_type == "qwen2_moe" {
+        let cfg: qwen2_moe::Config = serde_json::from_value(raw).context("parse qwen2_moe config")?;
+        Engine::Moe(qwen2_moe::Model::new(&cfg, vb).context("build moe model")?)
+    } else {
+        let cfg: qwen2::Config = serde_json::from_value(raw).context("parse qwen2 config")?;
+        Engine::Dense(qwen2::ModelForCausalLM::new(&cfg, vb).context("build model")?)
+    };
     Ok(Loaded { tokenizer, model })
 }
 
 pub fn chat_text(dir: &Path, system: &str, user: &str) -> Result<String> {
     let config_text = std::fs::read_to_string(dir.join("tokenizer_config.json")).with_context(|| format!("read tokenizer_config.json in {}", dir.display()))?;
     let config: serde_json::Value = serde_json::from_str(&config_text).context("parse tokenizer_config.json")?;
-    let template = config.get("chat_template").and_then(|x| x.as_str()).expect("chat_template string");
+    let template = match config.get("chat_template").and_then(|x| x.as_str()) {
+        Some(template) => template.to_string(),
+        None => std::fs::read_to_string(dir.join("chat_template.jinja")).with_context(|| format!("read chat_template.jinja in {}", dir.display()))?,
+    };
     let mut env = Environment::new();
     env.set_unknown_method_callback(|_state, value, method, args| {
         let s = value.as_str().expect("string receiver");
@@ -61,7 +107,7 @@ pub fn chat_text(dir: &Path, system: &str, user: &str) -> Result<String> {
             other => return Err(minijinja::Error::new(minijinja::ErrorKind::UnknownMethod, format!("unknown method {other}"))),
         })
     });
-    env.add_template("chat", template).context("jinja parse")?;
+    env.add_template("chat", &template).context("jinja parse")?;
     let tmpl = env.get_template("chat").context("jinja template")?;
     let messages = vec![
         serde_json::json!({"role": "system", "content": system}),
@@ -86,7 +132,7 @@ pub fn decode(tokenizer: &Tokenizer, ids: &[u32]) -> Result<String> {
     tokenizer.decode(ids, true).map_err(|e| anyhow::anyhow!("decode: {}", e))
 }
 
-pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, prompts: &[(String, String)], batch_size: usize) -> Result<Vec<Vec<f64>>> {
+pub fn residuals(model: &mut Engine, tokenizer: &Tokenizer, dir: &Path, prompts: &[(String, String)], batch_size: usize) -> Result<Vec<Vec<f64>>> {
     let pad = tokenizer.token_to_id("<|endoftext|>").expect("pad token <|endoftext|>");
     let mut encoded: Vec<(usize, Vec<u32>)> = prompts
         .iter()
@@ -116,7 +162,7 @@ pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path
         model.clear_kv_cache();
         let input = Tensor::new(flat, model.device()).context("tensor")?.reshape((b, maxlen))?;
         let key_mask = Tensor::new(valid, model.device()).context("tensor")?.reshape((b, maxlen))?;
-        let hidden = model.base_hidden_masked(&input, &key_mask)?;
+        let hidden = model.hidden_masked(&input, &key_mask)?;
         for (bi, (orig, _)) in chunk.iter().enumerate() {
             let mut row = Vec::new();
             for h in &hidden {
@@ -129,7 +175,7 @@ pub fn residuals(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path
     Ok(out)
 }
 
-pub fn generate(model: &mut ModelForCausalLM, tokenizer: &Tokenizer, dir: &Path, system: &str, user: &str, max_new: usize) -> Result<String> {
+pub fn generate(model: &mut Engine, tokenizer: &Tokenizer, dir: &Path, system: &str, user: &str, max_new: usize) -> Result<String> {
     let text = chat_text(dir, system, user)?;
     let mut ids = encode(tokenizer, &text)?;
     let start = ids.len();
