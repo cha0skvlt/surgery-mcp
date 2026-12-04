@@ -44,6 +44,18 @@ struct GgufToF16Args {
 }
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
+struct GgufEditArgs {
+    path: String,
+    out: String,
+    direction: String,
+    sign: f64,
+    max_weight: f64,
+    max_weight_position: f64,
+    min_weight: f64,
+    min_weight_distance: f64,
+}
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
 struct InspectArgs {
     model: String,
 }
@@ -183,6 +195,28 @@ impl SurgeryServer {
         let out = args.out.clone();
         let timeout = Duration::from_secs(ctx.config.ablate_timeout_s);
         let work = move || gguf::gguf_to_f16(&ctx, &path, &out);
+        match Self::blocking(timeout, work).await {
+            Ok(report) => json(&report),
+            Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),
+        }
+    }
+
+    #[tool(description = "Edit a GGUF file with a per-layer direction and write f16 safetensors shards.")]
+    async fn surgery_gguf_edit(
+        &self,
+        rmcp::handler::server::wrapper::Parameters(args): rmcp::handler::server::wrapper::Parameters<GgufEditArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let ctx = self.ctx.clone();
+        let path = args.path.clone();
+        let out = args.out.clone();
+        let direction = args.direction.clone();
+        let sign = args.sign;
+        let max_weight = args.max_weight;
+        let max_weight_position = args.max_weight_position;
+        let min_weight = args.min_weight;
+        let min_weight_distance = args.min_weight_distance;
+        let timeout = Duration::from_secs(ctx.config.ablate_timeout_s);
+        let work = move || gguf::gguf_edit(&ctx, &path, &out, &direction, sign, max_weight, max_weight_position, min_weight, min_weight_distance);
         match Self::blocking(timeout, work).await {
             Ok(report) => json(&report),
             Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(Failure::new(format!("{error:#}")).to_json())])),

@@ -15,7 +15,7 @@ This document is the map. The code is the source of truth.
 | Entry | `src/main.rs` `#[tokio::main] main` |
 | Startup | `dotenvy::dotenv()` → `Config::load()` → tracing to **stderr** → `ensure_dir(root)` → wipe `.tmp` → serve |
 | Tool execution | `tokio::task::spawn_blocking` + `tokio::time::timeout` |
-| Timeout source | `surgery_abliterate`, `surgery_residuals`, `surgery_gguf_to_f16`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
+| Timeout source | `surgery_abliterate`, `surgery_residuals`, `surgery_gguf_to_f16`, `surgery_gguf_edit`: `SURGERY_ABLATE_TIMEOUT_S`. `surgery_eval`: 300 s. `surgery_inspect`, `surgery_gguf_inspect`: 120 s. `surgery_health`: inline |
 | Timeout result | `bail!("operation exceeded {n}s")` returned as a `Failure` payload |
 | Error payload | `Failure { ok: false, error: <full anyhow chain via {:#}>, hint: Option }` |
 | Success payload | `CallToolResult::success` with pretty JSON text |
@@ -124,8 +124,10 @@ tools::inspect
   → infra::paths (confine_input)   [reads safetensors headers + config.json]
 
 tools::gguf
-  → infra::gguf (open, names, info, tensor_f16)
-  → infra::paths (confine_input)
+  → infra::gguf (open, names, info, tensor_f16, tensor_f32, tensor_f16_bytes)
+  → infra::abliterate (project, weight_at)
+  → infra::weights (serialize_entries, publish_file, f32_to_f16)
+  → infra::paths (confine_input, confine_output)
 
 tools::health
   → infra::paths (via ctx.root)
@@ -164,6 +166,7 @@ pub struct ResidualsReport{ ok: bool, path: String, n: usize, dim: usize, elapse
 pub struct EvalReport     { ok: bool, model: String, method: String, keyword_rate: f64, n: usize, elapsed_ms: u64 }
 pub struct GgufReport     { ok: bool, path: String, tensors: usize, dtypes: Vec<(String, usize)>, sample: String, sample_finite: bool, elapsed_ms: u64 }
 pub struct GgufConvertReport { ok: bool, path: String, tensors: usize, shards: usize, total_bytes: u64, elapsed_ms: u64 }
+pub struct GgufEditReport { ok: bool, path: String, tensors: usize, edited: usize, shards: usize, total_bytes: u64, elapsed_ms: u64 }
 pub struct Check          { name: String, status: String, detail: String }
 pub struct HealthReport   { ok: bool, root: String, root_writable: bool, checks: Vec<Check>, elapsed_ms: u64 }
 pub struct Failure        { ok: bool, error: String, hint: Option<String> }
@@ -185,6 +188,7 @@ Arg structs live in `src/main.rs` (`AblateArgs`, `ResidualsArgs`, `EvalArgs`, `I
 | `surgery_inspect` | `model` | `tools::inspect::inspect` | `InspectReport` |
 | `surgery_gguf_inspect` | `path` | `tools::gguf::gguf_inspect` | `GgufReport` |
 | `surgery_gguf_to_f16` | `path`, `out` | `tools::gguf::gguf_to_f16` | `GgufConvertReport` |
+| `surgery_gguf_edit` | `path`, `out`, `direction`, `sign`, `max_weight`, `max_weight_position`, `min_weight`, `min_weight_distance` | `tools::gguf::gguf_edit` | `GgufEditReport` |
 | `surgery_health` | — | `tools::health::health` | `HealthReport` |
 
 Every string path is relative to `SURGERY_ROOT` or absolute under it. Responses carry absolute paths.
@@ -281,6 +285,20 @@ total == 1 → model.safetensors; else model-XXXXX-of-XXXXX.safetensors + index.
 ```
 
 One shard in memory at a time.
+
+### 7.8 `surgery_gguf_edit`
+
+```
+confine_input(path), confine_input(direction)
+direction CSV: one layer per line, comma-separated vector
+gguf::open(path)
+per tensor:
+  attn_out / attn_output / ffn_down → tensor_f32 → project(W, v[layer], λ, sign) → F16 bytes
+  others                            → tensor_f16_bytes
+ffn_down orientation: transpose when cols == dim, transpose back after projection
+```
+
+Layer index from `blk.<i>.`; `λ` from `weight_at(layer, n_layers, ...)`. Output: f16 safetensors shards + index.
 
 ---
 

@@ -33,6 +33,14 @@ impl Gguf {
         Ok(qtensor.dequantize(&Device::Cpu)?.to_dtype(DType::F16)?)
     }
 
+    pub fn tensor_f32(&mut self, name: &str) -> Result<(Vec<usize>, Vec<f32>)> {
+        let qtensor = self.content.tensor(&mut self.file, name, &Device::Cpu).with_context(|| format!("read tensor {name}"))?;
+        let tensor = qtensor.dequantize(&Device::Cpu)?;
+        let shape = tensor.dims().to_vec();
+        let values = tensor.flatten_all()?.to_vec1::<f32>()?;
+        Ok((shape, values))
+    }
+
     pub fn tensor_f16_bytes(&mut self, name: &str) -> Result<(Vec<usize>, Vec<u8>)> {
         let qtensor = self.content.tensor(&mut self.file, name, &Device::Cpu).with_context(|| format!("read tensor {name}"))?;
         let tensor = qtensor.dequantize(&Device::Cpu)?;
