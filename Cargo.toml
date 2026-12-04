@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
-description = "Universal weight-surgery MCP server: inspect, residuals, abliterate, eval, health. Pure Rust, candle engine, safetensors native."
+description = "Universal weight-surgery MCP server: inspect, residuals, abliterate, eval, gguf inspect/convert/edit, health. Pure Rust, candle engine, safetensors native."
 license = "PolyForm-Shield-1.0.0"
 
 [dependencies]

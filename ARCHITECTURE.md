@@ -86,7 +86,8 @@ surgery-mcp/
 ├── tests/
 │   ├── projection.rs      project, direction, weight_at
 │   ├── weights.rs         bf16/f32 matrix roundtrip
-│   └── classifier.rs      refusal_indices label mapping
+│   ├── classifier.rs      refusal_indices label mapping
+│   └── sharding.rs        sharded save + reload
 └── scripts/
     └── smoke.py           stdio RPC: initialize, tools/list, health
 ```
@@ -258,7 +259,7 @@ Reads the 8-byte length + JSON header of each `.safetensors` shard. Collects ten
 
 ### 7.5 `surgery_health`
 
-Checks, in order: `surgery_root.exists`, `surgery_root.writable` (write+remove `.write-probe`), `candle.device` (configured device), `safetensors.linked` (`safetensors 0.6`). `ok = root_exists && writable`.
+Checks, in order: `surgery_root.exists`, `surgery_root.writable` (write+remove `.write-probe`), `candle.device` (device created). `ok = root_exists && writable && device_ok`.
 
 ### 7.6 `surgery_gguf_inspect`
 
@@ -458,6 +459,7 @@ JSONL, one object per line, `system` and `user` are strings:
 | `tests/projection.rs` | `project` removes the `v` component; `direction` is orthogonal to good mean; `weight_at` peaks at position |
 | `tests/weights.rs` | BF16 matrix roundtrip within 1%; exact identity roundtrip; F32 roundtrip within 1e-3 |
 | `tests/classifier.rs` | `refusal_indices` picks refusal labels and rejects negated/generic labels |
+| `tests/sharding.rs` | sharded save writes index + one file per shard; `load_dir` reads all keys back |
 
 `Makefile`: `fmt`, `lint`, `test`, `release`, `smoke`, `check`.
 `scripts/smoke.py`: spawns the release binary, runs `initialize`, asserts the seven tool names, calls `surgery_health`.

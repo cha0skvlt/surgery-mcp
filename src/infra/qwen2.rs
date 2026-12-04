@@ -1,19 +1,3 @@
-//! Qwen2 model implementation with quantization support.
-//!
-//! Qwen2 is a large language model from Alibaba optimized for efficiency.
-//! This implementation provides quantization for reduced memory and compute.
-//!
-//! Key characteristics:
-//! - Streaming decode support
-//! - Grouped query attention (GQA)
-//! - RMSNorm for layer normalization
-//! - Rotary positional embeddings (RoPE)
-//! - Support for 8-bit quantization
-//!
-//! References:
-//! - 🤗 [Qwen2 Model](https://huggingface.co/Qwen/Qwen2-7B)
-//!
-
 use candle_core::{DType, Device, IndexOp, Module, Result, Tensor, D};
 use candle_nn::{Activation, VarBuilder};
 use candle_transformers::models::with_tracing::{linear, linear_no_bias, Linear};
@@ -363,7 +347,6 @@ impl Model {
         tgt_len: usize,
         seqlen_offset: usize,
     ) -> Result<Tensor> {
-        // Sliding window mask?
         let mask: Vec<_> = (0..tgt_len)
             .flat_map(|i| {
                 (0..tgt_len).map(move |j| {
@@ -430,18 +413,6 @@ impl Model {
         }
     }
 
-    pub fn forward_hidden(&mut self, input_ids: &Tensor) -> Result<Vec<Tensor>> {
-        let (b_size, seq_len) = input_ids.dims2()?;
-        let attention_mask = if seq_len <= 1 { None } else { Some(self.prepare_causal_attention_mask(b_size, seq_len, 0)?) };
-        let mut xs = self.embed_tokens.forward(input_ids)?;
-        let mut hidden = Vec::with_capacity(self.layers.len());
-        for layer in self.layers.iter_mut() {
-            xs = layer.forward(&xs, attention_mask.as_ref(), 0)?;
-            hidden.push(xs.clone());
-        }
-        Ok(hidden)
-    }
-
     pub fn forward_hidden_masked(&mut self, input_ids: &Tensor, key_mask: &Tensor) -> Result<Vec<Tensor>> {
         let (b_size, seq_len) = input_ids.dims2()?;
         let valid: Vec<f32> = key_mask.to_dtype(DType::F32)?.flatten_all()?.to_vec1()?;
@@ -491,10 +462,6 @@ impl ModelForCausalLM {
             .forward(input_ids, seqlen_offset, None)?
             .narrow(1, seq_len - 1, 1)?
             .apply(&self.lm_head)
-    }
-
-    pub fn base_hidden(&mut self, input_ids: &Tensor) -> Result<Vec<Tensor>> {
-        self.base_model.forward_hidden(input_ids)
     }
 
     pub fn base_hidden_masked(&mut self, input_ids: &Tensor, key_mask: &Tensor) -> Result<Vec<Tensor>> {

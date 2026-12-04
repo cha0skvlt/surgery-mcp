@@ -33,8 +33,7 @@
 | `surgery_gguf_to_f16` — GGUF to f16 safetensors shards, bounded memory | ✅ |
 | `surgery_gguf_edit` — apply a per-layer direction to GGUF tensors, write f16 | ✅ |
 
-Eight tools. Every one is an explicit act: the server has no schedule, no
-background worker, and never starts work on its own.
+Eight tools. Every one runs only when the agent calls it.
 
 ## Quick start
 

@@ -1,3 +1,5 @@
+use candle_core::Device;
+
 use crate::domain::report::{Check, HealthReport};
 use crate::tools::SurgeryContext;
 
@@ -24,18 +26,14 @@ pub fn health(ctx: &SurgeryContext) -> HealthReport {
         status: if writable { "OK" } else { "FAIL" }.to_string(),
         detail: if writable { "writes succeed".to_string() } else { "write failed under root".to_string() },
     });
+    let device_ok = if ctx.config.device == "metal" { Device::new_metal(0).is_ok() } else { true };
     checks.push(Check {
         name: "candle.device".to_string(),
-        status: "OK".to_string(),
+        status: if device_ok { "OK" } else { "FAIL" }.to_string(),
         detail: ctx.config.device.clone(),
     });
-    checks.push(Check {
-        name: "safetensors.linked".to_string(),
-        status: "OK".to_string(),
-        detail: "safetensors 0.6".to_string(),
-    });
     HealthReport {
-        ok: root_exists && writable,
+        ok: root_exists && writable && device_ok,
         root: root.display().to_string(),
         root_writable: writable,
         checks,

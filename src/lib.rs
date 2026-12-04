@@ -1,6 +1,6 @@
 //! surgery-mcp — universal weight-surgery MCP server.
 //!
-//! Rust owns the pipeline. The candle engine runs on the CPU device, weights
+//! Rust owns the pipeline. The candle engine runs on cpu or metal, weights
 //! stay in HF safetensors, and every edit is a rank-1 projection written back
 //! through one atomic door.
 
