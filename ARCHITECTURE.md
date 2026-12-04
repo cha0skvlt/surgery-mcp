@@ -34,6 +34,7 @@ This document is the map. The code is the source of truth.
 | `log` | `String` | `"info"` | `SURGERY_LOG` |
 | `ablate_timeout_s` | `u64` | `3600` | `SURGERY_ABLATE_TIMEOUT_S` |
 | `batch_size` | `usize` | `8` | `SURGERY_BATCH_SIZE` |
+| `max_shard_bytes` | `u64` | `5368709120` | `SURGERY_MAX_SHARD_BYTES` |
 | `classifier_dir` | `Option<PathBuf>` | unset | `SURGERY_CLASSIFIER_DIR` |
 
 `Config::tmp_dir()` = `root/.tmp`. `SurgeryContext::root()` returns `&config.root`.
@@ -314,7 +315,7 @@ Peak `max_weight` at `max_weight_position` (fraction of depth); edges fall to `m
 | `Tensor` | `{ shape: Vec<usize>, dtype: Dtype, data: Vec<u8> }` |
 | `Weights` | `HashMap<String, Tensor>` |
 | `load_dir` | reads every `*.safetensors` in dir, keeps dtype + shape + raw bytes |
-| `save_dir` | sorted keys → one `model.safetensors`; write `.tmp` → `atomic_publish` → readback `SafeTensors::deserialize`; copies aux files |
+| `save_dir` | sorts keys, splits into shards of `max_shard_bytes`, writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` (single `model.safetensors` when one shard); `.tmp` → `atomic_publish` → readback; copies every non-safetensors file from the source dir |
 | `to_matrix` | 2D tensor → `Array2<f64>` per dtype |
 | `write_matrix` | `Array2<f64>` → tensor bytes in the tensor's dtype |
 

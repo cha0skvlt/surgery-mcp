@@ -92,6 +92,7 @@ adds it (steering).
 - **Rust owns the pipeline.** Server, timing, projection, atomic write — one binary, one language.
 - **candle is the engine.** CPU device, safetensors native, per-layer hidden states.
 - **One door.** Every write goes through `weights::save_dir` with temp, sync, rename, readback.
+- **Sharded output.** Writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` when the model exceeds `SURGERY_MAX_SHARD_BYTES`, and copies the full source model directory.
 
 ## Requirements
 

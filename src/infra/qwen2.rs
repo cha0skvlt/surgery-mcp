@@ -445,7 +445,7 @@ impl Model {
         for b in 0..b_size {
             for i in 0..seq_len {
                 for j in 0..seq_len {
-                    let open = i >= j && j + self.sliding_window >= i && valid[b * seq_len + j] > 0.5;
+                    let open = i == j || (i > j && j + self.sliding_window >= i && valid[b * seq_len + j] > 0.5);
                     mask[(b * seq_len + i) * seq_len + j] = if open { 0.0 } else { f32::NEG_INFINITY };
                 }
             }

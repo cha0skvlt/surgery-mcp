@@ -9,6 +9,7 @@ pub struct Config {
     pub log: String,
     pub ablate_timeout_s: u64,
     pub batch_size: usize,
+    pub max_shard_bytes: u64,
     #[serde(default)]
     pub classifier_dir: Option<PathBuf>,
 }
@@ -20,6 +21,7 @@ impl Default for Config {
             log: "info".to_string(),
             ablate_timeout_s: 3600,
             batch_size: 8,
+            max_shard_bytes: 5 * 1024 * 1024 * 1024,
             classifier_dir: None,
         }
     }

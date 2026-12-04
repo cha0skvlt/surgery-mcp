@@ -59,15 +59,8 @@ pub fn load_dir(dir: &Path) -> Result<Weights> {
     Ok(map)
 }
 
-pub fn save_dir(map: &Weights, out: &Path, root: &Path, src: &Path) -> Result<PathBuf> {
-    let dest = confine_output(&out.join("model.safetensors"), root)?;
-    let tmp = dest.with_extension("tmp");
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort();
-    let mut owned: Vec<Vec<u8>> = Vec::with_capacity(keys.len());
-    for k in &keys {
-        owned.push(map[*k].data.clone());
-    }
+fn serialize_shard(map: &Weights, keys: &[&String]) -> Result<Vec<u8>> {
+    let owned: Vec<Vec<u8>> = keys.iter().map(|k| map[*k].data.clone()).collect();
     let tensors: Vec<(String, safetensors::tensor::TensorView)> = keys
         .iter()
         .enumerate()
@@ -76,18 +69,79 @@ pub fn save_dir(map: &Weights, out: &Path, root: &Path, src: &Path) -> Result<Pa
             Ok::<_, anyhow::Error>(((*k).clone(), safetensors::tensor::TensorView::new(st_dtype(t.dtype), t.shape.clone(), &owned[i])?))
         })
         .collect::<Result<_>>()?;
-    let serialized = safetensors::serialize(tensors, None).context("serialize safetensors")?;
-    std::fs::write(&tmp, &serialized).with_context(|| format!("write {}", tmp.display()))?;
-    atomic_publish(&tmp, &dest)?;
-    let check = std::fs::read(&dest).with_context(|| format!("readback {}", dest.display()))?;
+    safetensors::serialize(tensors, None).context("serialize safetensors")
+}
+
+fn publish_file(bytes: &[u8], dest: &Path) -> Result<()> {
+    let tmp = dest.with_extension("tmp");
+    std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
+    atomic_publish(&tmp, dest)?;
+    let check = std::fs::read(dest).with_context(|| format!("readback {}", dest.display()))?;
     SafeTensors::deserialize(&check).with_context(|| format!("readback parse {}", dest.display()))?;
-    for aux in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "vocab.json", "merges.txt", "special_tokens_map.json"] {
-        let from = src.join(aux);
-        if from.exists() {
-            std::fs::copy(&from, out.join(aux)).with_context(|| format!("copy {aux}"))?;
+    Ok(())
+}
+
+pub fn save_dir(map: &Weights, out: &Path, root: &Path, src: &Path, max_shard_bytes: u64) -> Result<PathBuf> {
+    let probe = confine_output(&out.join("model.safetensors"), root)?;
+    let out_dir = probe.parent().expect("out parent").to_path_buf();
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut shards: Vec<Vec<&String>> = Vec::new();
+    let mut cur: Vec<&String> = Vec::new();
+    let mut cur_size: u64 = 0;
+    for k in &keys {
+        let size = map[*k].data.len() as u64;
+        if !cur.is_empty() && cur_size + size > max_shard_bytes {
+            shards.push(std::mem::take(&mut cur));
+            cur_size = 0;
+        }
+        cur.push(*k);
+        cur_size += size;
+    }
+    if !cur.is_empty() {
+        shards.push(cur);
+    }
+    if shards.len() == 1 {
+        let dest = out_dir.join("model.safetensors");
+        let bytes = serialize_shard(map, &shards[0])?;
+        publish_file(&bytes, &dest)?;
+        copy_aux(src, &out_dir)?;
+        return Ok(dest);
+    }
+    let n = shards.len();
+    let mut weight_map = std::collections::BTreeMap::new();
+    for (i, shard) in shards.iter().enumerate() {
+        let name = format!("model-{:05}-of-{:05}.safetensors", i + 1, n);
+        let bytes = serialize_shard(map, shard)?;
+        publish_file(&bytes, &out_dir.join(&name))?;
+        for k in shard {
+            weight_map.insert((*k).clone(), name.clone());
         }
     }
-    Ok(dest)
+    let total_size: u64 = map.values().map(|t| t.data.len() as u64).sum();
+    let index = serde_json::json!({ "metadata": { "total_size": total_size }, "weight_map": weight_map });
+    let index_path = out_dir.join("model.safetensors.index.json");
+    let index_bytes = serde_json::to_vec_pretty(&index).context("serialize index")?;
+    let tmp = index_path.with_extension("tmp");
+    std::fs::write(&tmp, &index_bytes).with_context(|| format!("write {}", tmp.display()))?;
+    atomic_publish(&tmp, &index_path)?;
+    copy_aux(src, &out_dir)?;
+    Ok(index_path)
+}
+
+fn copy_aux(src: &Path, out_dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(src).with_context(|| format!("read dir {}", src.display()))? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).expect("file name");
+        if name.ends_with(".safetensors") || name.ends_with(".index.json") || name.ends_with(".tmp") {
+            continue;
+        }
+        std::fs::copy(&path, out_dir.join(name)).with_context(|| format!("copy {name}"))?;
+    }
+    Ok(())
 }
 
 pub fn to_matrix(t: &Tensor) -> Array2<f64> {

@@ -43,7 +43,7 @@ pub fn abliterate(ctx: &SurgeryContext, spec: &AblateSpec) -> Result<AblateRepor
         write_matrix(tensor, &w_prime);
     }
     let out = ctx.root().join(&spec.out);
-    let dest = save_dir(&map, &out, ctx.root(), &dir)?;
+    let dest = save_dir(&map, &out, ctx.root(), &dir, ctx.config.max_shard_bytes)?;
     Ok(AblateReport {
         ok: true,
         path: dest.display().to_string(),
