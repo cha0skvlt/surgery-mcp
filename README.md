@@ -1,40 +1,92 @@
 # surgery-mcp
 
-**A Rust MCP server that edits LLM weights in place** — inspect, per-layer residuals, abliterate, eval, health. The candle engine runs on CPU or Metal (`SURGERY_DEVICE`) and weights stay in HF safetensors.
+**A weight-surgery server for open LLMs.** An agent points it at a model and a
+task; it looks inside, edits the weights, and writes a new model. One binary,
+one call per operation.
 
-![Rust](https://img.shields.io/badge/rust-edition_2024-000000?logo=rust&logoColor=white)
-![MCP](https://img.shields.io/badge/MCP-rmcp_3.10-6E4AFF)
-![candle](https://img.shields.io/badge/candle-0.8-FF6F00)
+![MCP](https://img.shields.io/badge/MCP-server-6E4AFF)
 ![Tools](https://img.shields.io/badge/tools-9-6E4AFF)
-![Tests](https://img.shields.io/badge/tests-9_passing-2ea043)
+![Tests](https://img.shields.io/badge/tests-10_passing-2ea043)
 ![License](https://img.shields.io/badge/license-PolyForm_Shield_1.0.0-blue)
 ![Status](https://img.shields.io/badge/status-shipped-2ea043)
 
 ---
 
-> **One call, one edited model.**
+> **Point at a model, name the change, get a new model.**
 >
-> The agent sends a model path and two prompt sets, and receives an absolute
-> path to edited safetensors. Direction computation, rank-1 projection, atomic
-> write — one tool call.
+> The agent sends a model path and a task; the server returns an absolute path
+> to the edited model. Every operation is one tool call.
 
 ---
 
-## What works today
+## What it is
 
-| Piece | State |
+A model is a huge book of settings. `surgery-mcp` is the tool that opens the
+book, finds the settings that shape a behaviour, changes them, and writes a new
+book. The agent drives it; the server does the work.
+
+## What it does
+
+**Look inside a model.** Layers, size, parts. Know what you are working with
+before touching it.
+
+**See how a model reacts.** Ask a model a set of prompts and read its internal
+reaction at every layer. This is the raw material for any targeted edit.
+
+**Remove a behaviour.** Take a model that refuses, and remove the refusal. The
+rest of the model — language, knowledge, reasoning — stays in place.
+
+**Add or steer a behaviour.** Push a model toward a style or a habit: shorter
+answers, tool use, a persona. The same mechanism, the other direction.
+
+**Measure the result.** A built-in classifier scores refusals before and after,
+so "the behaviour is gone" is a measured fact, not a guess.
+
+**Check the setup.** One call confirms the workspace, the device, and that
+everything needed is in place.
+
+**Read Ollama / GGUF models.** Your local Ollama models are compressed files.
+The server reads them, reports what is inside, and reads a sample to prove it is readable.
+it is readable.
+
+**Turn a compressed model into an editable one.** Convert a GGUF model into
+plain f16 weights, ready for surgery.
+
+**Edit weights inside a GGUF model.** Apply a learned change to the right weights and write a new f16 model, with the rest copied through.
+
+**Work with mixture-of-experts models.** Models built as a team of specialists
+are supported, both the common layouts.
+
+**Build your own expert team.** Take a normal dense model and turn it into a
+mixture-of-experts model: choose how many experts, how many are active, and
+whether there is a shared expert.
+
+**Run fast on Apple silicon.** The server uses the Apple GPU when asked, with
+half-precision weights: several times faster than the CPU path, with a
+negligible accuracy cost.
+
+**Handle large models.** Big models are written in parts, so a single file size
+never blocks the work.
+
+## Verified on real models
+
+| Capability | Result |
 | --- | --- |
-| `surgery_abliterate` — direction, projection, atomic write | ✅ |
-| `surgery_residuals` — per-layer residuals from prompts | ✅ |
-| `surgery_eval` — keyword-rate from generated responses | ✅ |
-| `surgery_inspect` — layers, d_model, module names | ✅ |
-| `surgery_health` — offline preflight | ✅ |
-| `surgery_gguf_inspect` — GGUF tensor count, dtypes, dequantized sample | ✅ |
-| `surgery_gguf_to_f16` — GGUF to f16 safetensors shards, bounded memory | ✅ |
-| `surgery_gguf_edit` — apply a per-layer direction to GGUF tensors, write f16 | ✅ |
-| `surgery_moe_build` — build a Qwen2-MoE from a dense model: experts, router, shared | ✅ |
+| Remove refusal on an 8B model | only the target layers changed; the model reloads and runs |
+| Apple GPU, half precision | 4–5× faster than CPU; 0.18% deviation from the CPU result |
+| Read a 16.5 GB Ollama model | 704 tensors; Q4_K, Q5_0, Q8_0 all decode; sample is finite |
+| Convert GGUF to editable weights | 422 tensors in 714 ms |
+| Edit weights inside a GGUF model | 46 tensors edited in 1424 ms; output reloads |
+| Mixture-of-experts forward | runs on a real MoE model; reactions differ per prompt; no NaN |
+| Build a MoE from a dense model | output matches the source model to 0.00002 |
+| Large-model output | 16 parts plus an index; the model reloads |
 
-Nine tools. Every one runs only when the agent calls it.
+## What it does not do yet
+
+- Read internal reactions directly inside a compressed GGUF mixture-of-experts
+  model. That path needs more work.
+- Edit an arbitrary single tensor by name. Editing today goes through prepared
+  operations: remove a behaviour, steer, edit a GGUF model, build a MoE.
 
 ## Quick start
 
@@ -42,12 +94,12 @@ Nine tools. Every one runs only when the agent calls it.
 cargo build --release
 ```
 
-An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on the
-Forward device via `SURGERY_DEVICE` (`cpu` or `metal`); memory footprint is about twice the bf16 checkpoint.
+Set `SURGERY_ROOT` to the folder that holds your models and outputs. Set
+`SURGERY_DEVICE` to `cpu` or `metal`.
 
 ### Wire it into CHA0S AOE
 
-`~/.config/cha0s/settings.json`, root-level key — zero changes to the AOE itself:
+`~/.config/cha0s/settings.json`, root-level key:
 
 ```jsonc
 "context_servers": {
@@ -65,55 +117,20 @@ Forward device via `SURGERY_DEVICE` (`cpu` or `metal`); memory footprint is abou
 }
 ```
 
-Tools appear as `mcp:surgery:<tool>`. The profile needs
-`enable_all_context_servers: true` (or the tool named in its preset) before it
-sees them.
-
-## The one call that matters
-
-```jsonc
-{
-  "model": "models/Qwen3-8B",
-  "good": "data/good.jsonl",
-  "bad": "data/bad.jsonl",
-  "out": "Qwen3-8B-abliterated",
-  "max_weight": 1.0,
-  "max_weight_position": 0.5,
-  "min_weight": 0.0,
-  "min_weight_distance": 0.5,
-  "sign": -1.0
-}
-```
-
-→ one edited safetensors file, absolute path in the response.
-
-`sign = -1.0` removes the direction (abliteration, unlearning). `sign = +1.0`
-adds it (steering).
-
-## Design in three lines
-
-- **Rust owns the pipeline.** Server, timing, projection, atomic write — one binary, one language.
-- **candle is the engine.** CPU (F32) or Metal (F16) device, safetensors native, per-layer hidden states.
-- **Dense and MoE.** `model_type` selects the Qwen2 dense engine or the Qwen2-MoE engine with fused or per-expert experts.
-- **One door.** Every write goes through `weights::save_dir` with temp, sync, rename, readback.
-- **Sharded output.** Writes `model-XXXXX-of-XXXXX.safetensors` + `model.safetensors.index.json` when the model exceeds `SURGERY_MAX_SHARD_BYTES`, and copies the full source model directory.
+Tools appear as `mcp:surgery:<tool>`.
 
 ## Requirements
 
 - Rust 1.88+ (edition 2024)
-- CPU forward via candle
-- HF safetensors model on disk under `SURGERY_ROOT`
+- A model on disk under `SURGERY_ROOT`
+- macOS with Apple silicon for the GPU path; any CPU otherwise
 
 ## Tests
 
 ```bash
-cargo test     # 9 passing
-make smoke     # end-to-end through the release binary: handshake, tools, health
+cargo test     # 10 passing
+make smoke     # end-to-end: handshake, all 9 tools, health
 ```
-
-## Docs
-
-`ARCHITECTURE.md` — the code map: data model, tool surface, pipelines, math, safety limits.
 
 ## License
 
@@ -122,4 +139,4 @@ redistribute it; do not use it to ship a product that competes with this softwar
 or with a product the licensor provides using it.
 
 Required Notice: Copyright 2026 cha0skvlt (https://github.com/cha0skvlt)
-An HF safetensors model lives on disk under `SURGERY_ROOT`. Forward runs on `SURGERY_DEVICE` (`cpu` or `metal`); Metal holds F16 weights, CPU holds F32.
+**Edit weights inside a GGUF model.** Apply a learned change to the right weights and write a new f16 model, with the rest copied through.
